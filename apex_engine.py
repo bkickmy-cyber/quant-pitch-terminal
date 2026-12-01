@@ -3,11 +3,6 @@ import pandas as pd
 
 
 def compute_fib_levels(swing_low: float, swing_high: float) -> dict:
-    """
-    Tyrelle Anderson-Brown Fibonacci Retracement & Extension Levels.
-    Buy zones: 0.618, 0.786, 0.886 retracements from ATH.
-    Sell/TP zones: 0.50 (caution), 1.00 (ATH retest), 1.618 (Primary TP), 2.618 (Parabolic TP).
-    """
     if swing_high <= 0 or swing_high <= swing_low:
         return {}
     rng = swing_high - swing_low
@@ -56,7 +51,7 @@ def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_pri
 
     ath_mc = ath_price * supply_est
     low_mc = swing_low_price * supply_est
-    drawdown_pct = ((ath_price - current_price) / ath_price) * 100.0 if ath_price > 0 else 0.0
+    drawdown_pct = max(0.0, ((ath_price - current_price) / ath_price) * 100.0) if ath_price > 0 else 0.0
 
     vols = df["volume"].astype(float).values
     peak_vol = float(np.percentile(vols, 95)) if len(vols) >= 5 else float(np.max(vols))
@@ -97,7 +92,93 @@ def classify_wave(ath_mc: float, age_days: float) -> str:
     elif ath_mc >= 1_000_000:
         return "WAVE 1 — MICROCOSM ($1M-$5M ATH)"
     else:
-        return "MICRO-CAP / TRENCHES (<$1M ATH)"
+        return "MIGRATED / EARLY WAVE (<$1M ATH)"
+
+
+def score_early_migrated_setup(
+    ath_mc: float,
+    current_mc: float,
+    drawdown_pct: float,
+    vol_compression_ratio: float,
+    liquidity_usd: float,
+    age_hours: float,
+    buys_24h: int,
+    sells_24h: int,
+    vol_24h: float,
+) -> dict:
+    """
+    Tyrelle's Early Hunter (Migrated / Post-Bond) Scoring Engine (0-100).
+    Focuses on recently graduated tokens (post-bond, >= $40K MC, >= 8 sells to avoid honeypots/fake charts)
+    that finished their initial bundle selloff (45%–82% pullback) with healthy liquidity & volume.
+    """
+    score = 0
+    reasons = []
+
+    # 1. Post-Bond Migration & Liquidity Health (25 pts)
+    if liquidity_usd >= 25_000 and current_mc >= 50_000:
+        score += 25
+        reasons.append("✅ Migrated & Liquid: Καθαρό post-bond pool με υγιή ρευστότητα.")
+    elif liquidity_usd >= 12_000 and current_mc >= 30_000:
+        score += 15
+        reasons.append("⚠️ Early Migrated: Οριακή ρευστότητα (πρόσεχε slippage).")
+    else:
+        score += 5
+        reasons.append("❌ Micro/Pre-Bond Risk: Πολύ χαμηλή ρευστότητα.")
+
+    # 2. Bundle Selloff / First Pullback Zone (30 pts)
+    if 52 <= drawdown_pct <= 82:
+        score += 30
+        stage = "🎯 POST-BUNDLE DIP (0.618–0.786)"
+        reasons.append(f"✅ Bundle Selloff Done: -{drawdown_pct:.1f}% από το 1ο ATH — ιδανική ζώνη για 2nd leg!")
+    elif 35 <= drawdown_pct < 52:
+        score += 18
+        stage = "⏳ EARLY PULLBACK (Βάλε Limit 0.618)"
+        reasons.append(f"⏳ Drawdown -{drawdown_pct:.1f}% — περίμενε βαθύτερο flush (0.618).")
+    elif drawdown_pct < 35:
+        score += 10
+        stage = "🔥 BREAKOUT / FOMO (Μην κυνηγάς)"
+        reasons.append(f"⚠️ Μόνο -{drawdown_pct:.1f}% από ATH — κίνδυνος να φας το bundle dump.")
+    else:
+        score += 4
+        stage = "💀 DEAD / RUGGED (>82%)"
+        reasons.append(f"❌ Drawdown -{drawdown_pct:.1f}% — πιθανό rug/vamp.")
+
+    # 3. Tyrelle's Anti-Fake Filter: Minimum Sells & Volume Turnover (25 pts)
+    turnover = (vol_24h / current_mc) if current_mc > 0 else 0.0
+    if sells_24h >= 20 and buys_24h >= 25 and turnover >= 0.5:
+        score += 25
+        reasons.append(f"✅ Organic Activity: {buys_24h} buys / {sells_24h} sells, Vol/MC={turnover:.1f}x.")
+    elif sells_24h >= 8 and buys_24h >= 10:
+        score += 16
+        reasons.append(f"⚠️ Moderate Activity: {buys_24h} buys / {sells_24h} sells (περνάει το φίλτρο ≥8 sells του Tyrelle).")
+    else:
+        score += 2
+        reasons.append(f"❌ Low Sells ({sells_24h}): Πιθανό ψεύτικο/manipulated chart.")
+
+    # 4. Early Age & Wyckoff Cooling (20 pts)
+    if 0.5 <= age_hours <= 72:
+        score += 12
+        reasons.append(f"✅ Fresh Migrated: Ηλικία {age_hours:.1f}h (εντός early window).")
+    elif age_hours <= 168:
+        score += 7
+    else:
+        score += 3
+
+    if vol_compression_ratio <= 0.55 and drawdown_pct >= 45:
+        score += 8
+        reasons.append(f"✅ Cooling Volume ({vol_compression_ratio*100:.0f}%): Ηρεμούν οι πωλητές.")
+    elif vol_compression_ratio <= 0.85:
+        score += 4
+
+    score = max(0, min(100, score))
+    if score >= 75 and 52 <= drawdown_pct <= 82:
+        verdict = "🐣 EARLY SNIPER (POST-BUNDLE A+)"
+    elif score >= 60:
+        verdict = "⏳ EARLY WATCHLIST (LIMIT AT 0.618)"
+    else:
+        verdict = "🚫 SKIP (PVP / RISK)"
+
+    return {"score": score, "stage": stage, "verdict": verdict, "reasons": reasons}
 
 
 def score_apex_setup(
@@ -147,7 +228,7 @@ def score_apex_setup(
             reasons.append(f"🐋 P (On-Chain Flow): Θετικό Whale Net Delta (+${whale_net_delta_usd:,.0f})!")
         elif whale_net_delta_usd < -5_000:
             score_p -= 6
-            reasons.append(f"🔴 P (On-Chain Flow): Αρνητικό Whale Net Delta (${whale_net_delta_usd:,.0f}) — εκροές φαλαινών.")
+            reasons.append(f"🔴 P (On-Chain Flow): Αρνητικό Whale Net Delta (${whale_net_delta_usd:,.0f}).")
         else:
             reasons.append("ℹ️ P (Positioning): Έλεγξε το Live Order Flow ή το Nansen AI.")
 
@@ -199,7 +280,7 @@ def score_apex_setup(
 
     if age_days < 0.5:
         score_a = max(0, score_a - 5)
-        reasons.append("⚠️ Age: <12 ωρών — Κίνδυνος vamp/bundle.")
+        reasons.append("⚠️ Age: <12 ωρών — Δες το στο Early Hunter (Tab 2).")
 
     total_score = score_a + score_p + score_e + score_x
 
@@ -235,9 +316,6 @@ def build_trade_plan(
     entry_style: str = "Ladder (40% @ 0.618 + 60% @ 0.786)",
     sl_mode: str = "Tight Stop (20% κάτω από Entry)",
 ) -> dict:
-    """
-    Multi-chain USD Trade Plan with Stop-Loss AND 'No Stop-Loss (Hold / Zero)' support.
-    """
     if not fibs_mc or current_mc <= 0:
         return {}
 
@@ -305,7 +383,7 @@ def build_trade_plan(
         mgmt_note = "🔥 Viral Narrative / Meta Play: ΜΗΝ ανεβάζεις targets στο πράσινο κερί! 75% έξω μέχρι το 1.618."
 
     if no_sl:
-        mgmt_note += " | 🛡️ Λειτουργία ΧΩΡΙΣ Stop-Loss: Το μέγεθος θέσης είναι ίσο με το max ρίσκο σου (ασύμμετρο bet — δεν σε πετάει έξω το wick)."
+        mgmt_note += " | 🛡️ Λειτουργία ΧΩΡΙΣ SL: Position Size = Max Ρίσκο σου (δεν σε πετάει έξω το wick)."
 
     weighted_mult = sum((tp["Target MC ($)"] / avg_entry_mc) * (tp["Sell (%)"] / 100.0) for tp in tps)
     expected_profit_usd = pos_usd * (weighted_mult - 1.0)

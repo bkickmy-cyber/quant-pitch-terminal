@@ -23,14 +23,6 @@ def run_zero_lookahead_backtest(
     start_date=None,
     end_date=None,
 ) -> dict:
-    """
-    Strictly Point-in-Time (Zero Look-Ahead) Multi-Chain Backtest + Era Snapshot Diagnostics.
-
-    Features:
-    - Supports 'No Stop-Loss (Χωρίς SL)' mode: rides dips without getting stopped out, exits only on TPs or MTM.
-    - Records an exact 'era_snapshot' at start_date..end_date EVEN IF NO SIGNAL FIRED, explaining
-      what existed on that day (MC, Running ATH, Drawdown %, Vol Ratio, and WHY it did/didn't trigger).
-    """
     if df is None or df.empty or current_price <= 0 or current_mc <= 0:
         return {
             "trades": [],
@@ -46,7 +38,6 @@ def run_zero_lookahead_backtest(
     start_ts = pd.Timestamp(start_date) if start_date is not None else None
     end_ts = (pd.Timestamp(end_date) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)) if end_date is not None else None
 
-    # Check if the coin even existed during the requested Era window
     first_bar_ts = pd.Timestamp(df["time"].iloc[0])
     last_bar_ts = pd.Timestamp(df["time"].iloc[-1])
     if end_ts is not None and first_bar_ts > end_ts:
@@ -103,9 +94,7 @@ def run_zero_lookahead_backtest(
     for t in range(eff_warmup, len(df)):
         cur_ts = pd.Timestamp(times[t])
 
-        # ------------------------------------------------------------------
         # STEP 1: MANAGE OPEN POSITION ON BAR t (SL-First if SL enabled)
-        # ------------------------------------------------------------------
         if in_pos:
             bar_low = lows[t]
             bar_high = highs[t]
@@ -159,9 +148,7 @@ def run_zero_lookahead_backtest(
                     pos = None
                     last_exit_bar = t
 
-        # ------------------------------------------------------------------
         # STEP 2: POINT-IN-TIME SIGNAL EVALUATION USING ONLY [0 .. t-1]
-        # ------------------------------------------------------------------
         in_date_window = True
         if start_ts is not None and cur_ts < start_ts:
             in_date_window = False
@@ -185,7 +172,7 @@ def run_zero_lookahead_backtest(
 
             running_ath_mc = running_ath_price * supply_est
             cur_mc_bar = closes[t] * supply_est
-            dd_bar = ((running_ath_price - lows[t]) / running_ath_price) * 100.0 if running_ath_price > 0 else 0.0
+            dd_bar = max(0.0, ((running_ath_price - lows[t]) / running_ath_price) * 100.0) if running_ath_price > 0 else 0.0
 
             swing_low_price = float(np.min(past_l[: ath_idx + 1]))
             if swing_low_price >= running_ath_price * 0.90:
@@ -198,7 +185,6 @@ def run_zero_lookahead_backtest(
             rec_v = float(np.mean(past_v[-rec_n:]))
             vol_ratio = (rec_v / peak_v) if peak_v > 0 else 1.0
 
-            # Capture era diagnostic snapshot (updated if no signal yet)
             if era_snapshot is None:
                 diag_reason = _diagnose_no_signal(running_ath_mc, min_ath_mc, dd_bar, vol_ratio, max_vol_ratio, entry_fib, fibs, lows[t])
                 era_snapshot = {
@@ -206,7 +192,7 @@ def run_zero_lookahead_backtest(
                     "era_time": cur_ts,
                     "era_mc": cur_mc_bar,
                     "running_ath_mc": running_ath_mc,
-                    "drawdown_pct": max(0.0, dd_bar),
+                    "drawdown_pct": dd_bar,
                     "vol_ratio": vol_ratio,
                     "fibs_mc": fibs_mc_snap,
                     "reason": diag_reason,
@@ -254,7 +240,7 @@ def run_zero_lookahead_backtest(
                         "era_time": cur_ts,
                         "era_mc": exec_entry * supply_est,
                         "running_ath_mc": running_ath_mc,
-                        "drawdown_pct": max(0.0, dd_bar),
+                        "drawdown_pct": dd_bar,
                         "vol_ratio": vol_ratio,
                         "fibs_mc": fibs_mc_snap,
                         "reason": f"🎯 ΣΗΜΑ Fib {entry_fib} @ {cur_ts.strftime('%Y-%m-%d %H:%M')} (Vol {vol_ratio*100:.0f}%)",

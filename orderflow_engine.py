@@ -2,62 +2,48 @@ import requests
 import pandas as pd
 import streamlit as st
 from chains_config import CHAINS
+from data_engine import _gecko_get
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleMultiTerminal/4.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleMultiTerminal/5.0)"}
 
 
-@st.cache_data(ttl=45, show_spinner=False)
 def fetch_pool_trades_geckoterminal(gecko_network: str, pair_address: str, min_usd: float = 0.0) -> pd.DataFrame:
-    """
-    100% FREE On-Chain Swap Tape via GeckoTerminal Public Trades API across Solana, BSC & Robinhood Chain.
-    """
     if not pair_address or not gecko_network:
         return pd.DataFrame()
     url = (
         f"https://api.geckoterminal.com/api/v2/networks/{gecko_network}/pools/{pair_address}/trades"
         f"?trade_volume_in_usd_greater_than={min_usd}"
     )
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=10)
-        if r.status_code != 200:
-            return pd.DataFrame()
-        items = r.json().get("data", [])
-        if not items:
-            return pd.DataFrame()
-        rows = []
-        for it in items:
-            a = it.get("attributes", {})
-            vol_usd = float(a.get("volume_in_usd") or 0.0)
-            kind = str(a.get("kind") or "").lower()
-            if kind not in ("buy", "sell") or vol_usd <= 0:
-                continue
-            rows.append(
-                {
-                    "time": pd.to_datetime(a.get("block_timestamp"), utc=True).tz_convert(None),
-                    "kind": kind,
-                    "volume_usd": vol_usd,
-                    "signed_usd": vol_usd if kind == "buy" else -vol_usd,
-                    "wallet": a.get("tx_from_address") or "",
-                    "tx_hash": a.get("tx_hash") or "",
-                }
-            )
-        if not rows:
-            return pd.DataFrame()
-        df = pd.DataFrame(rows).sort_values("time").reset_index(drop=True)
-        df["cvd_usd"] = df["signed_usd"].cumsum()
-        return df
-    except Exception:
+    payload = _gecko_get(url)
+    if not payload:
         return pd.DataFrame()
+    items = payload.get("data", [])
+    rows = []
+    for it in items:
+        a = it.get("attributes", {})
+        vol_usd = float(a.get("volume_in_usd") or 0.0)
+        kind = str(a.get("kind") or "").lower()
+        if kind not in ("buy", "sell") or vol_usd <= 0:
+            continue
+        rows.append(
+            {
+                "time": pd.to_datetime(a.get("block_timestamp"), utc=True).tz_convert(None),
+                "kind": kind,
+                "volume_usd": vol_usd,
+                "signed_usd": vol_usd if kind == "buy" else -vol_usd,
+                "wallet": a.get("tx_from_address") or "",
+                "tx_hash": a.get("tx_hash") or "",
+            }
+        )
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows).sort_values("time").reset_index(drop=True)
+    df["cvd_usd"] = df["signed_usd"].cumsum()
+    return df
 
 
 @st.cache_data(ttl=120, show_spinner=False)
 def fetch_token_safety(chain_name: str, ca: str) -> dict:
-    """
-    Free On-Chain Security Check:
-      - Solana: RugCheck.xyz
-      - Binance (BSC): GoPlus Security Public API (Chain ID 56)
-      - Robinhood Chain: Explorer metadata
-    """
     if not ca:
         return {"ok": False}
 
@@ -230,7 +216,6 @@ def analyze_order_flow(
 
 
 def parse_smart_wallets_input(uploaded_file=None, pasted_text: str = "") -> dict:
-    """Supports both Solana (base58) and EVM (0x...) Smart Money wallets."""
     wallets = {}
     if uploaded_file is not None:
         try:
