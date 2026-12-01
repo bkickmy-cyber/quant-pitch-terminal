@@ -2411,7 +2411,12 @@ with tab1:
             sim_c1, sim_c2, sim_c3 = st.columns(3)
             flat_all_stake = sim_c1.number_input("Ποσό σε ΚΑΘΕΝΑ από τα Μονά (€)", min_value=1.0, max_value=5000.0, value=float(daily_unit), step=5.0, key="flat_all_stake_inp")
             mega_parlay_stake = sim_c2.number_input("Ποσό στο Μεγάλο Παρολί (€)", min_value=1.0, max_value=5000.0, value=max(5.0, round(float(daily_unit) * 0.25, 0)), step=2.0, key="mega_parlay_stake_inp")
-            max_mega_legs = sim_c3.slider("Μέγιστα Ματς στο Παρολί Όλων", 2, min(10, max(2, len(singles))), min(6, max(2, len(singles))), key="mega_parlay_legs_sl")
+            _cap_legs = min(10, len(singles))
+            if _cap_legs >= 2:
+                max_mega_legs = sim_c3.slider("Μέγιστα Ματς στο Παρολί Όλων", min_value=2, max_value=_cap_legs, value=min(6, _cap_legs), key="mega_parlay_legs_sl")
+            else:
+                max_mega_legs = max(1, len(singles))
+                sim_c3.caption(f"Διαθέσιμα ματς στο παρολί: {len(singles)}")
 
             flat_summary = evaluate_all_singles_flat(singles, flat_stake_eur=flat_all_stake)
             mega_parlay = evaluate_all_in_one_parlay(singles, parlay_stake_eur=mega_parlay_stake, max_legs=max_mega_legs)
