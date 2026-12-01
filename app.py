@@ -1779,6 +1779,133 @@ def cached_venue_weather(venue_name, league_slug):
     return fetch_venue_weather(venue_name, league_slug)
 
 
+
+def evaluate_all_singles_flat(singles, flat_stake_eur=20.0):
+    """
+    Simulates placing `flat_stake_eur` on EVERY single pick in `singles`.
+    Returns summary dict + detailed DataFrame.
+    """
+    if not singles:
+        return {
+            "total_picks": 0,
+            "settled_picks": 0,
+            "won_cnt": 0,
+            "lost_cnt": 0,
+            "pending_cnt": 0,
+            "total_staked": 0.0,
+            "settled_staked": 0.0,
+            "gross_return": 0.0,
+            "net_pnl": 0.0,
+            "roi_pct": 0.0,
+            "df": pd.DataFrame(),
+        }
+
+    rows = []
+    won_cnt = 0
+    lost_cnt = 0
+    pending_cnt = 0
+    gross_return = 0.0
+    net_pnl = 0.0
+    settled_staked = 0.0
+
+    for idx, s in enumerate(singles, start=1):
+        ev_out = evaluate_leg_outcome(s, stake_for_leg=flat_stake_eur)
+        st_code = ev_out["status"]
+        odd_val = float(s.get("odd", 1.0))
+
+        if st_code == "won":
+            won_cnt += 1
+            ret_eur = flat_stake_eur * odd_val
+            pnl_eur = ret_eur - flat_stake_eur
+            gross_return += ret_eur
+            net_pnl += pnl_eur
+            settled_staked += flat_stake_eur
+            res_lbl = "✅ ΚΕΡΔΙΣΜΕΝΟ"
+        elif st_code == "lost":
+            lost_cnt += 1
+            ret_eur = 0.0
+            pnl_eur = -flat_stake_eur
+            net_pnl += pnl_eur
+            settled_staked += flat_stake_eur
+            res_lbl = "❌ ΧΑΜΕΝΟ"
+        else:
+            pending_cnt += 1
+            ret_eur = 0.0
+            pnl_eur = 0.0
+            res_lbl = "⏳ ΑΝΟΙΚΤΟ"
+
+        rows.append({
+            "#": idx,
+            "Αγώνας": s["match"],
+            "Λίγκα": s["league"],
+            "Σκορ / Ώρα": s.get("final_score", s["kickoff"]),
+            "Πρόταση": s["pick_label"],
+            "Απόδοση": round(odd_val, 2),
+            "Πιθανότητα %": s["prob_pct"],
+            "Ποντάρισμα €": round(flat_stake_eur, 2),
+            "Επιστροφή €": round(ret_eur, 2),
+            "Καθαρό Κέρδος/Ζημιά €": round(pnl_eur, 2),
+            "Κατάσταση": res_lbl,
+        })
+
+    total_staked = len(singles) * flat_stake_eur
+    roi_pct = (net_pnl / settled_staked * 100.0) if settled_staked > 0 else 0.0
+
+    return {
+        "total_picks": len(singles),
+        "settled_picks": won_cnt + lost_cnt,
+        "won_cnt": won_cnt,
+        "lost_cnt": lost_cnt,
+        "pending_cnt": pending_cnt,
+        "total_staked": round(total_staked, 2),
+        "settled_staked": round(settled_staked, 2),
+        "gross_return": round(gross_return, 2),
+        "net_pnl": round(net_pnl, 2),
+        "roi_pct": round(roi_pct, 2),
+        "df": pd.DataFrame(rows),
+    }
+
+
+def evaluate_all_in_one_parlay(singles, parlay_stake_eur=20.0, max_legs=10):
+    """
+    Combines top unique match picks into a single grand parlay ("όλα σε παρολί")
+    and checks its combined odd, payout, and status.
+    """
+    if not singles:
+        return {"legs": [], "total_odd": 1.0, "payout": 0.0, "net_profit": 0.0, "status": "pending"}
+
+    seen_events = set()
+    legs = []
+    tot_odd = 1.0
+    for s in singles:
+        eid = s.get("event_id")
+        if eid in seen_events:
+            continue
+        seen_events.add(eid)
+        legs.append(s)
+        tot_odd *= float(s.get("odd", 1.0))
+        if len(legs) >= max_legs:
+            break
+
+    tot_odd = round(tot_odd, 2)
+    payout = round(parlay_stake_eur * tot_odd, 2)
+
+    statuses = [evaluate_leg_outcome(l, stake_for_leg=parlay_stake_eur)["status"] for l in legs]
+    if any(st == "lost" for st in statuses):
+        parlay_status = "lost"
+    elif statuses and all(st == "won" for st in statuses):
+        parlay_status = "won"
+    else:
+        parlay_status = "pending"
+
+    return {
+        "legs": legs,
+        "total_odd": tot_odd,
+        "payout": payout,
+        "net_profit": round(payout - parlay_stake_eur, 2),
+        "status": parlay_status,
+    }
+
 def evaluate_leg_outcome(leg, stake_for_leg=20.0):
     state = str(leg.get("state", "pre")).lower()
     raw_sc = str(leg.get("final_score", "")).strip()
@@ -2277,8 +2404,24 @@ with tab1:
                 )
 
         with sub_t6:
-            st.markdown("### 🎯 Τα Καλύτερα Μεμονωμένα Ματς Σήμερα")
+            st.markdown("### 🎯 Τα Καλύτερα Μεμονωμένα Ματς Σήμερα, Όλα σε Παρολί & Σύστημα Πονταρίσματος")
             singles = tickets["singles"]
+
+            st.markdown("#### 💼 Προσομοίωση Πονταρίσματος (Μονά σε Όλα vs Παρολί)")
+            sim_c1, sim_c2, sim_c3 = st.columns(3)
+            flat_all_stake = sim_c1.number_input("Ποσό σε ΚΑΘΕΝΑ από τα Μονά (€)", min_value=1.0, max_value=5000.0, value=float(daily_unit), step=5.0, key="flat_all_stake_inp")
+            mega_parlay_stake = sim_c2.number_input("Ποσό στο Μεγάλο Παρολί (€)", min_value=1.0, max_value=5000.0, value=max(5.0, round(float(daily_unit) * 0.25, 0)), step=2.0, key="mega_parlay_stake_inp")
+            max_mega_legs = sim_c3.slider("Μέγιστα Ματς στο Παρολί Όλων", 2, min(10, max(2, len(singles))), min(6, max(2, len(singles))), key="mega_parlay_legs_sl")
+
+            flat_summary = evaluate_all_singles_flat(singles, flat_stake_eur=flat_all_stake)
+            mega_parlay = evaluate_all_in_one_parlay(singles, parlay_stake_eur=mega_parlay_stake, max_legs=max_mega_legs)
+
+            fm1, fm2, fm3, fm4 = st.columns(4)
+            fm1.metric("Σύνολο Μονών (Κόστος)", f"€{flat_summary['total_staked']:.2f}", f"{flat_summary['total_picks']} ματς")
+            fm2.metric("Επιστροφές Μονών", f"€{flat_summary['gross_return']:.2f}", f"{flat_summary['won_cnt']}W / {flat_summary['lost_cnt']}L / {flat_summary['pending_cnt']}P")
+            fm3.metric("Καθαρό Κέρδος / Ζημιά Μονών", f"€{flat_summary['net_pnl']:+.2f}", f"ROI: {flat_summary['roi_pct']:+.1f}%")
+            fm4.metric("Απόδοση Παρολί Όλων", f"{mega_parlay['total_odd']:.2f}", f"Πληρωμή €{mega_parlay['payout']:.2f}")
+
             df_singles = pd.DataFrame(
                 [
                     {
@@ -2286,11 +2429,11 @@ with tab1:
                         "xG Πριν": s.get("pre_xg", "-"), "MC xG": s.get("xg_pair", "-"),
                         "Πρόταση": s["pick_label"],
                         "Αποτέλεσμα": (
-                            f"❌ ΧΑΜΕΝΟ"
-                            if evaluate_leg_outcome(s, daily_unit)["status"] == "lost"
-                            else (f"✅ ΚΕΡΔΙΣΜΕΝΟ (+€{daily_unit * max(0.0, s['odd']-1.0):.2f})" if evaluate_leg_outcome(s, daily_unit)["status"] == "won" else "⏳ ΑΝΟΙΚΤΟ")
+                            f"❌ ΧΑΜΕΝΟ (-€{flat_all_stake:.2f})"
+                            if evaluate_leg_outcome(s, flat_all_stake)["status"] == "lost"
+                            else (f"✅ ΚΕΡΔΙΣΜΕΝΟ (+€{flat_all_stake * max(0.0, s['odd']-1.0):.2f})" if evaluate_leg_outcome(s, flat_all_stake)["status"] == "won" else "⏳ ΑΝΟΙΚΤΟ")
                         ),
-                        "Απόδοση": f"❌ {s['odd']:.2f}" if evaluate_leg_outcome(s, daily_unit)["status"] == "lost" else (f"✅ {s['odd']:.2f}" if evaluate_leg_outcome(s, daily_unit)["status"] == "won" else f"{s['odd']:.2f}"),
+                        "Απόδοση": f"❌ {s['odd']:.2f}" if evaluate_leg_outcome(s, flat_all_stake)["status"] == "lost" else (f"✅ {s['odd']:.2f}" if evaluate_leg_outcome(s, flat_all_stake)["status"] == "won" else f"{s['odd']:.2f}"),
                         "FT / Live Σκορ": s.get("final_score", s["kickoff"]),
                         "Stoiximan Est.": s.get("stoiximan_odd", s["odd"]), "Τύπος": s["odds_type"],
                         "Fair Odd": s["fair_odd"], "Πιθανότητα %": s["prob_pct"], "Edge %": s["edge_pct"],
@@ -2300,6 +2443,33 @@ with tab1:
                 ]
             )
             st.dataframe(df_singles, use_container_width=True, hide_index=True)
+
+            st.divider()
+            st.markdown("### 🔗 Όλα τα Καλύτερα Μαζί σε Ένα Παρολί")
+            mega_ticket_dict = {
+                "legs": mega_parlay["legs"],
+                "total_odd": mega_parlay["total_odd"],
+            }
+            render_ticket_card(
+                f"🔗 ΣΥΝΔΥΑΣΤΙΚΟ ΠΑΡΟΛΙ ({len(mega_parlay['legs'])} ΕΠΙΛΟΓΕΣ)",
+                "Όλες οι επιλεγμένες αναμετρήσεις ενωμένες σε ένα παρολί με έλεγχο κατάστασης (κερδισμένο / χαμένο / ανοικτό).",
+                mega_ticket_dict,
+                css_class="ticket-box",
+                suggested_stake=mega_parlay_stake,
+            )
+
+            st.divider()
+            st.markdown("### 🧠 Τι Σύστημα Πονταρίσματος Προτείνεται")
+            st.markdown(
+                """
+                <div class="inspector-box">
+                    <b>1. Βασικός Κορμός — Μονά με Σταθερή Μονάδα (Flat 1%–2% Bankroll):</b> Το πιο ασφαλές σύστημα σε βάθος χρόνου για να «γράφει» θετικό Edge χωρίς να σε καίει ένα χαμένο ματς στο παρολί.<br>
+                    <b>2. Δεύτερο Επίπεδο — Δυάδες / Τριάδες (1.5x – 1x μονάδα):</b> Κρατάς λίγα ματς (2–3) με υψηλή πιθανότητα ή καθαρό Edge, όπου η μεταβλητότητα παραμένει ελεγχόμενη.<br>
+                    <b>3. Επιθετικό / Fun — Παρολί 70%+ ή Μεγάλο Παρολί (0.25x μονάδα):</b> Μικρό ποσό για μεγάλη απόδοση, ώστε ακόμα κι αν σπάσει το παρολί η ζημιά να είναι μικρή.
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
             st.markdown("#### 📖 Αναλυτική Αιτιολόγηση («ΓΙΑΤΙ») ανά Αγώνα")
             for idx, s in enumerate(singles[:15], start=1):
