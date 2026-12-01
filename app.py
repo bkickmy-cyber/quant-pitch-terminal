@@ -11,10 +11,10 @@ from scipy.stats import poisson
 import plotly.graph_objects as go
 
 # ==============================================================================
-# PAGE CONFIG & CLEAN DARK TERMINAL STYLING
+# PAGE CONFIG & CLEAN DARK TRADING TERMINAL STYLING
 # ==============================================================================
 st.set_page_config(
-    page_title="QUANT PITCH SNIPER // Safe 78%+ • Elo & Pinnacle • Point-in-Time Backtest",
+    page_title="QUANT PITCH SNIPER // 1.40–1.95 Doubles Trading • Exponential Compounding • Backtest",
     page_icon="🎯",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -60,6 +60,20 @@ st.markdown(
         padding: 16px 20px;
         margin-bottom: 16px;
     }
+    .double-box-won {
+        background: linear-gradient(135deg, #07261C 0%, #0A1525 100%);
+        border: 1.5px solid #00F5A0;
+        border-radius: 14px;
+        padding: 16px 20px;
+        margin-bottom: 16px;
+    }
+    .double-box-lost {
+        background: linear-gradient(135deg, #260B14 0%, #140C18 100%);
+        border: 1.5px solid #FF4D6D;
+        border-radius: 14px;
+        padding: 16px 20px;
+        margin-bottom: 16px;
+    }
     .odd-pill {
         display: inline-block; background: rgba(0, 245, 160, 0.14); color: #00F5A0;
         border: 1px solid #00F5A0; border-radius: 8px; padding: 3px 10px; font-weight: 800; font-size: 0.92rem;
@@ -72,9 +86,9 @@ st.markdown(
         display: inline-block; background: rgba(0, 217, 245, 0.12); color: #67E8F9;
         border: 1px solid #0891B2; border-radius: 8px; padding: 3px 10px; font-weight: 700; font-size: 0.85rem;
     }
-    .pick-won { color: #00F5A0; font-weight: 800; font-size: 1.05rem; }
-    .pick-lost { color: #FF4D6D; font-weight: 800; font-size: 1.05rem; }
-    .pick-pending { color: #00D9F5; font-weight: 800; font-size: 1.05rem; }
+    .pick-won { color: #00F5A0; font-weight: 800; font-size: 1.02rem; }
+    .pick-lost { color: #FF4D6D; font-weight: 800; font-size: 1.02rem; }
+    .pick-pending { color: #00D9F5; font-weight: 800; font-size: 1.02rem; }
     div[data-testid="metric-container"] {
         background-color: #0D1522; border: 1px solid #1B2A41; border-radius: 10px; padding: 12px 16px;
     }
@@ -385,7 +399,6 @@ def dixon_coles_probs(lam_h, lam_a, rho=-0.08, max_g=8):
     p_d = float(np.trace(mat))
     p_a = float(np.triu(mat, 1).sum())
 
-    # Totals via matrix indices
     idx_h, idx_a = np.indices(mat.shape)
     tot = idx_h + idx_a
     p_o15 = float(mat[tot >= 2].sum())
@@ -394,17 +407,10 @@ def dixon_coles_probs(lam_h, lam_a, rho=-0.08, max_g=8):
     p_u35 = float(mat[tot <= 3].sum())
 
     return {
-        "H": p_h,
-        "D": p_d,
-        "A": p_a,
-        "1X": p_h + p_d,
-        "X2": p_a + p_d,
-        "O15": p_o15,
-        "O25": p_o25,
-        "U25": p_u25,
-        "U35": p_u35,
-        "lam_h": round(lam_h, 2),
-        "lam_a": round(lam_a, 2),
+        "H": p_h, "D": p_d, "A": p_a,
+        "1X": p_h + p_d, "X2": p_a + p_d,
+        "O15": p_o15, "O25": p_o25, "U25": p_u25, "U35": p_u35,
+        "lam_h": round(lam_h, 2), "lam_a": round(lam_a, 2),
     }
 
 
@@ -511,7 +517,6 @@ def evaluate_pick_outcome(pick_code, state, score_str):
 
 
 def derive_double_chance_odd(odd_a, odd_b, vig=0.95):
-    """Derives realistic bookmaker Double Chance (1X or X2) odd from 1X2 odds."""
     if not odd_a or not odd_b or odd_a <= 1.01 or odd_b <= 1.01:
         return None
     imp = (1.0 / odd_a) + (1.0 / odd_b)
@@ -521,22 +526,20 @@ def derive_double_chance_odd(odd_a, odd_b, vig=0.95):
 
 
 # ==============================================================================
-# 1. SAFE 78%+ SNIPER ENGINE (DAILY SLATE)
+# 1. TRADING DOUBLES (1.40 - 1.95) & EXPONENTIAL COMPOUNDING ENGINE
 # ==============================================================================
-def build_safe_sniper_slate(matches, standings_map, min_prob_pct=76.0, max_picks=4):
+def build_trading_doubles_slate(matches, standings_map, min_leg_prob=74.0, min_dbl_odd=1.40, max_dbl_odd=1.95, max_doubles=2):
     """
-    Finds ONLY the 2–4 cleanest high-probability mismatches of the day
-    (1X, X2, Over 1.5, Under 3.5) with model prob >= min_prob_pct and safe odds 1.18–1.48.
-    Requires both model AND standings/Elo-proxy agreement (zero forced junk picks).
+    Finds high-probability legs (1X, X2, O15, U35) and pairs them strictly into
+    1.40 – 1.95 Trading Doubles (each match used at most once).
     """
-    candidates = []
+    legs = []
     for m in matches:
         st_dict = standings_map.get(m["league_slug"], {})
         h_raw = _lookup_standing(st_dict, m.get("home_id"), m["home_name"])
         a_raw = _lookup_standing(st_dict, m.get("away_id"), m["away_name"])
         h_st, a_st, hf_pre, af_pre, scrubbed = strip_postmatch_leakage(m, h_raw, a_raw)
 
-        # Require real standings with >= 5 games played so we never guess blind
         if not h_st or not a_st or h_st["gp"] < 5 or a_st["gp"] < 5:
             continue
 
@@ -547,7 +550,6 @@ def build_safe_sniper_slate(matches, standings_map, min_prob_pct=76.0, max_picks
         a_gf = (a_st["gf_pg"] * a_st["gp"] + k * avg_a) / (a_st["gp"] + k)
         a_ga = (a_st["ga_pg"] * a_st["gp"] + k * avg_h) / (a_st["gp"] + k)
 
-        # Elo-proxy adjustment from PPG gap + Home/Away form
         ppg_gap = h_st["ppg"] - a_st["ppg"]
         elo_adj_h = 1.0 + np.clip(ppg_gap * 0.10, -0.18, 0.22)
         elo_adj_a = 1.0 - np.clip(ppg_gap * 0.10, -0.18, 0.22)
@@ -562,17 +564,13 @@ def build_safe_sniper_slate(matches, standings_map, min_prob_pct=76.0, max_picks
         probs = dixon_coles_probs(lam_h, lam_a)
         espn_ml = m.get("espn_ml", {})
 
-        # Safe Sniper markets ONLY
-        safe_codes = ["1X", "X2", "O15", "U35"]
-        best_for_match = None
-
-        for code in safe_codes:
+        best_leg = None
+        for code in ["1X", "X2", "O15", "U35"]:
             p = probs[code]
             p_pct = round(p * 100.0, 1)
-            if p_pct < min_prob_pct:
+            if p_pct < min_leg_prob:
                 continue
 
-            # Realistic odd: use ESPN live moneyline derived DC if available, else realistic vigged odd
             if code == "1X" and "H" in espn_ml and "D" in espn_ml:
                 odd = derive_double_chance_odd(espn_ml["H"], espn_ml["D"], vig=0.95)
                 odd_src = "Live Derived"
@@ -583,10 +581,8 @@ def build_safe_sniper_slate(matches, standings_map, min_prob_pct=76.0, max_picks
                 odd = round(max(1.12, (1.0 / min(0.92, p)) * 0.94), 2)
                 odd_src = "Model Est."
 
-            if not odd or odd < 1.16 or odd > 1.48:
+            if not odd or odd < 1.12 or odd > 1.55:
                 continue
-
-            # Market agreement check for 1X / X2 if live ML exists
             if code == "1X" and "H" in espn_ml and espn_ml["H"] > 2.35:
                 continue
             if code == "X2" and "A" in espn_ml and espn_ml["A"] > 2.35:
@@ -612,24 +608,96 @@ def build_safe_sniper_slate(matches, standings_map, min_prob_pct=76.0, max_picks
                 "status": status,
                 "scrubbed": scrubbed,
             }
-            if best_for_match is None or row["prob_pct"] > best_for_match["prob_pct"]:
-                best_for_match = row
+            if best_leg is None or row["prob_pct"] > best_leg["prob_pct"]:
+                best_leg = row
 
-        if best_for_match:
-            candidates.append(best_for_match)
+        if best_leg:
+            legs.append(best_leg)
 
-    candidates.sort(key=lambda x: (x["prob_pct"], x["odd"]), reverse=True)
-    return candidates[:max_picks]
+    legs.sort(key=lambda x: (x["prob_pct"], x["odd"]), reverse=True)
+
+    # Pair unique matches into strict 1.40 - 1.95 Doubles (highest combined probability first)
+    doubles = []
+    used_ids = set()
+    for i in range(len(legs)):
+        if legs[i]["event_id"] in used_ids:
+            continue
+        best_partner_j = None
+        best_pair_score = -1.0
+        for j in range(i + 1, len(legs)):
+            if legs[j]["event_id"] in used_ids:
+                continue
+            comb_odd = round(legs[i]["odd"] * legs[j]["odd"], 2)
+            if min_dbl_odd <= comb_odd <= max_dbl_odd:
+                comb_prob = (legs[i]["prob_pct"] / 100.0) * (legs[j]["prob_pct"] / 100.0)
+                if comb_prob > best_pair_score:
+                    best_pair_score = comb_prob
+                    best_partner_j = j
+        if best_partner_j is not None:
+            l1, l2 = legs[i], legs[best_partner_j]
+            used_ids.add(l1["event_id"])
+            used_ids.add(l2["event_id"])
+            comb_odd = round(l1["odd"] * l2["odd"], 2)
+            comb_prob = round((l1["prob_pct"] / 100.0) * (l2["prob_pct"] / 100.0) * 100.0, 1)
+            if l1["status"] == "lost" or l2["status"] == "lost":
+                dbl_status = "lost"
+            elif l1["status"] == "won" and l2["status"] == "won":
+                dbl_status = "won"
+            else:
+                dbl_status = "pending"
+
+            doubles.append({
+                "legs": [l1, l2],
+                "total_odd": comb_odd,
+                "combined_prob_pct": comb_prob,
+                "status": dbl_status,
+            })
+            if len(doubles) >= max_doubles:
+                break
+
+    return doubles, legs
+
+
+def build_exponential_compounding_roadmap(start_bankroll, risk_pct=4.0, avg_double_odd=1.65, win_rate_pct=66.0):
+    """
+    Trading-style exponential compounding calculator:
+    Shows expected growth & clean rounded stake at 10, 25, 50, 100, 150, 200 trades,
+    PLUS the breakeven win rate needed at avg_double_odd.
+    """
+    w = float(win_rate_pct) / 100.0
+    o = float(avg_double_odd)
+    f = float(risk_pct) / 100.0
+    breakeven_wr = (1.0 / o) * 100.0
+    ev_per_trade_pct = ((w * o) - 1.0) * 100.0
+
+    # Geometric growth factor per trade (Kelly-style log growth)
+    # G = (1 + f*(o - 1))^w * (1 - f)^(1 - w)
+    g_factor = ((1.0 + f * (o - 1.0)) ** w) * ((1.0 - f) ** (1.0 - w))
+
+    milestones = [10, 25, 50, 100, 150, 200]
+    rows = []
+    for n_tr in milestones:
+        proj_bank = start_bankroll * (g_factor ** n_tr)
+        next_stake = smart_round_stake(proj_bank * f)
+        rows.append({
+            "Αριθμός Δυάδων (Trades)": n_tr,
+            "Προβλεπόμενο Κεφάλαιο (€)": f"€{proj_bank:,.0f}",
+            "Καθαρή Μεταβολή %": f"{((proj_bank / start_bankroll) - 1.0) * 100:+.1f}%",
+            f"Καθαρό Ποντάρισμα ({risk_pct:.1f}%)": f"€{next_stake:,.0f}",
+        })
+
+    return {
+        "breakeven_wr": round(breakeven_wr, 1),
+        "ev_per_trade_pct": round(ev_per_trade_pct, 2),
+        "g_factor": g_factor,
+        "roadmap_df": pd.DataFrame(rows),
+    }
 
 
 # ==============================================================================
-# 2. SHARP PINNACLE + ELO VALUE SCANNER (LIVE ODDS API)
+# 2. SHARP PINNACLE +EV SCANNER (LIVE ODDS API)
 # ==============================================================================
 def scan_pinnacle_sharp_value(events, min_ev_pct=2.0, max_picks=5):
-    """
-    Compares Pinnacle (sharpest bookmaker in the world, de-vigged true probability)
-    against soft bookmakers to find mathematically proven +EV singles (max 5/day).
-    """
     spots = []
     for ev in events:
         match_title = f"{ev.get('home_team')} vs {ev.get('away_team')}"
@@ -700,27 +768,28 @@ def scan_pinnacle_sharp_value(events, min_ev_pct=2.0, max_picks=5):
 
 
 # ==============================================================================
-# 3. STRICT POINT-IN-TIME BACKTESTER (ELO + HOME/AWAY SPLITS + SHOTS + PINNACLE)
+# 3. STRICT POINT-IN-TIME BACKTESTER (1.40-1.95 DOUBLES TRADING + SINGLES)
 # ==============================================================================
 def run_strict_pit_backtest(
     df,
-    strategy_mode="🎯 Safe 78%+ Sniper (1X / X2 / U3.5 / O1.5)",
-    min_prob_sniper=0.76,
+    strategy_mode="📈 Trading Doubles (1.40–1.95) — Exponential Compounding",
+    min_prob_leg=0.74,
+    min_dbl_odd=1.40,
+    max_dbl_odd=1.95,
     min_edge=0.05,
     min_steam_drop=0.05,
     odds_source="Bet365",
-    initial_bankroll=1000.0,
-    stake_per_bet=20.0,
-    use_compounding=True,
+    initial_bankroll=500.0,
+    risk_pct=3.5,
+    drawdown_brake=True,
     start_date=None,
     end_date=None,
 ):
     """
-    100% Zero Look-Ahead Point-in-Time Backtester:
-    - Maintains rolling Elo rating per team (K=20, Home Advantage=+65 Elo).
-    - Tracks STRICT Home-only goals/shots for home team & Away-only goals/shots for away team.
-    - Combines Elo + Home/Away Splits + Shot-based xG (HST/AST) + Pinnacle Open->Close Steam.
-    - Supports both Safe 78%+ Sniper (1X/X2 derived from real 1X2 odds) and Elo+Sharp Value Singles.
+    100% Zero Look-Ahead Point-in-Time Backtester with Trading-Style Account Management:
+    - Rolling Elo + Home-only/Away-only splits + Shots on Target (HST/AST) + Pinnacle Steam.
+    - Exponential compounding with clean rounded stakes & optional Drawdown Brake (cuts risk in half if DD > 10%).
+    - In Doubles mode, pairs consecutive qualifying legs into strict 1.40–1.95 Doubles.
     """
     elo = {}
     team_hist = {}
@@ -731,6 +800,7 @@ def run_strict_pit_backtest(
     max_dd = 0.0
     trades = []
     eq_curve = [{"Date": df["DateParsed"].iloc[0], "Bankroll": bankroll}]
+    pending_leg = None
 
     s_dt = pd.to_datetime(start_date) if start_date is not None else df["DateParsed"].min()
     e_dt = pd.to_datetime(end_date) if end_date is not None else df["DateParsed"].max()
@@ -756,7 +826,6 @@ def run_strict_pit_backtest(
         elo_a = elo.get(at, 1500.0)
         dt_cur = row["DateParsed"]
 
-        # Only bet if BOTH teams have >= 4 home/away split games & inside date filter
         if (
             h_rec["h_games"] >= 4
             and a_rec["a_games"] >= 4
@@ -771,13 +840,11 @@ def run_strict_pit_backtest(
                 rec = arr[-8:]
                 return (sum(rec) + k * prior) / (len(rec) + k)
 
-            # Strict Home-only & Away-only attack/defense
             h_att = sm(h_rec["h_gf"], avg_hg) / max(avg_hg, 0.5)
             h_def = sm(h_rec["h_ga"], avg_ag) / max(avg_ag, 0.5)
             a_att = sm(a_rec["a_gf"], avg_ag) / max(avg_ag, 0.5)
             a_def = sm(a_rec["a_ga"], avg_hg) / max(avg_hg, 0.5)
 
-            # Shot-based xG proxy from strict Home/Away shots on target
             if len(h_rec["h_sot"]) >= 3 and len(a_rec["a_sot"]) >= 3:
                 h_shot_xg = float(np.mean(h_rec["h_sot"][-6:])) * 0.31
                 a_shot_xg = float(np.mean(a_rec["a_sot"][-6:])) * 0.29
@@ -787,7 +854,6 @@ def run_strict_pit_backtest(
                 raw_lh = h_att * a_def * avg_hg
                 raw_la = a_att * h_def * avg_ag
 
-            # Elo rating adjustment (includes opponent quality!)
             elo_diff = (elo_h + 65.0) - elo_a
             elo_mult_h = 1.0 + np.clip(elo_diff / 1200.0, -0.22, 0.25)
             elo_mult_a = 1.0 - np.clip(elo_diff / 1200.0, -0.22, 0.25)
@@ -804,8 +870,8 @@ def run_strict_pit_backtest(
                 oh, od, oa = float(oh), float(od), float(oa)
                 dc_1x = derive_double_chance_odd(oh, od, vig=0.95)
                 dc_x2 = derive_double_chance_odd(oa, od, vig=0.95)
+                ftr = row["FTR"]
 
-                # Pinnacle steam check (Open -> Close drop)
                 steam = {"H": 0.0, "D": 0.0, "A": 0.0}
                 for side_k, o_c, cl_c in [("H", "PSH", "PSCH"), ("D", "PSD", "PSCD"), ("A", "PSA", "PSCA")]:
                     if o_c in df.columns and cl_c in df.columns and pd.notna(row.get(o_c)) and pd.notna(row.get(cl_c)):
@@ -813,22 +879,55 @@ def run_strict_pit_backtest(
                         if ov > 1.03:
                             steam[side_k] = (ov - cv) / ov
 
-                chosen = None
-                ftr = row["FTR"]
+                # Calculate trading stake with exponential compounding & optional Drawdown Brake
+                cur_dd = (peak - bankroll) / peak if peak > 0 else 0.0
+                eff_risk = (risk_pct * 0.5) if (drawdown_brake and cur_dd >= 0.10) else risk_pct
+                bet_stake = min(smart_round_stake(bankroll * (eff_risk / 100.0)), bankroll)
 
-                if strategy_mode.startswith("🎯"):
-                    # Safe 78%+ Sniper: 1X or X2 where BOTH model prob >= min_prob_sniper AND market agrees
-                    cands = []
-                    if probs["1X"] >= min_prob_sniper and dc_1x and 1.15 <= dc_1x <= 1.48 and oh <= 2.25 and elo_diff >= 40:
-                        cands.append(("1X", dc_1x, probs["1X"], (probs["1X"] * dc_1x) - 1.0, steam["H"], ftr in ("H", "D")))
-                    if probs["X2"] >= min_prob_sniper and dc_x2 and 1.15 <= dc_x2 <= 1.48 and oa <= 2.25 and elo_diff <= -40:
-                        cands.append(("X2", dc_x2, probs["X2"], (probs["X2"] * dc_x2) - 1.0, steam["A"], ftr in ("A", "D")))
-                    if cands:
-                        cands.sort(key=lambda x: x[2], reverse=True)
-                        chosen = cands[0]
+                if strategy_mode.startswith("📈"):
+                    # Collect high-probability 1X / X2 leg and pair into 1.40 - 1.95 Double
+                    leg_cand = None
+                    if probs["1X"] >= min_prob_leg and dc_1x and 1.12 <= dc_1x <= 1.55 and oh <= 2.55 and elo_diff >= 30:
+                        leg_cand = {
+                            "match": f"{ht}-{at}", "score": f"{int(row['FTHG'])}-{int(row['FTAG'])}",
+                            "pick": "1X", "odd": dc_1x, "prob": probs["1X"], "won": ftr in ("H", "D"),
+                        }
+                    elif probs["X2"] >= min_prob_leg and dc_x2 and 1.12 <= dc_x2 <= 1.55 and oa <= 2.55 and elo_diff <= -30:
+                        leg_cand = {
+                            "match": f"{ht}-{at}", "score": f"{int(row['FTHG'])}-{int(row['FTAG'])}",
+                            "pick": "X2", "odd": dc_x2, "prob": probs["X2"], "won": ftr in ("A", "D"),
+                        }
+
+                    if leg_cand:
+                        if pending_leg is None:
+                            pending_leg = leg_cand
+                        else:
+                            dbl_odd = round(pending_leg["odd"] * leg_cand["odd"], 2)
+                            if min_dbl_odd <= dbl_odd <= max_dbl_odd:
+                                won_dbl = pending_leg["won"] and leg_cand["won"]
+                                pnl = bet_stake * (dbl_odd - 1.0) if won_dbl else -bet_stake
+                                bankroll += pnl
+                                peak = max(peak, bankroll)
+                                max_dd = max(max_dd, (peak - bankroll) / peak if peak > 0 else 0.0)
+
+                                trades.append({
+                                    "Ημερομηνία": dt_cur.strftime("%Y-%m-%d"),
+                                    "Δυάδα (Trade)": f"{pending_leg['match']} ({pending_leg['pick']} @{pending_leg['odd']}) + {leg_cand['match']} ({leg_cand['pick']} @{leg_cand['odd']})",
+                                    "Σκορ": f"{pending_leg['score']} | {leg_cand['score']}",
+                                    "Απόδοση Δυάδας": dbl_odd,
+                                    "Συνδ. Πιθ. %": round(pending_leg["prob"] * leg_cand["prob"] * 100.0, 1),
+                                    "Ποντάρισμα €": round(bet_stake, 2),
+                                    "Αποτέλεσμα": "✅ WIN" if won_dbl else "❌ LOSS",
+                                    "Καθαρό €": round(pnl, 2),
+                                    "Κεφάλαιο €": round(bankroll, 2),
+                                })
+                                eq_curve.append({"Date": dt_cur, "Bankroll": round(bankroll, 2)})
+                                pending_leg = None
+                            else:
+                                # Replace pending_leg with newer leg to keep searching for clean 1.40–1.95 pair
+                                pending_leg = leg_cand
 
                 elif strategy_mode.startswith("🦈"):
-                    # Elo + Home/Away Splits + Shots Value Singles (strict edge filter)
                     cands = []
                     for side_k, odd_v, res_c in [("H", oh, "H"), ("D", od, "D"), ("A", oa, "A")]:
                         if 1.45 <= odd_v <= 4.00:
@@ -837,10 +936,26 @@ def run_strict_pit_backtest(
                                 cands.append((side_k, odd_v, probs[side_k], edge_v, steam[side_k], ftr == res_c))
                     if cands:
                         cands.sort(key=lambda x: x[3], reverse=True)
-                        chosen = cands[0]
+                        side_k, odd_v, p_v, edge_v, st_v, won = cands[0]
+                        pnl = bet_stake * (odd_v - 1.0) if won else -bet_stake
+                        bankroll += pnl
+                        peak = max(peak, bankroll)
+                        max_dd = max(max_dd, (peak - bankroll) / peak if peak > 0 else 0.0)
+                        trades.append({
+                            "Ημερομηνία": dt_cur.strftime("%Y-%m-%d"),
+                            "Αγώνας": f"{ht} vs {at}",
+                            "Σκορ": f"{int(row['FTHG'])}-{int(row['FTAG'])}",
+                            "Σημείο": PICK_LABELS_GR.get(side_k, side_k),
+                            "Απόδοση": round(odd_v, 2),
+                            "Πιθανότητα %": round(p_v * 100.0, 1),
+                            "Ποντάρισμα €": round(bet_stake, 2),
+                            "Αποτέλεσμα": "✅ WIN" if won else "❌ LOSS",
+                            "Καθαρό €": round(pnl, 2),
+                            "Κεφάλαιο €": round(bankroll, 2),
+                        })
+                        eq_curve.append({"Date": dt_cur, "Bankroll": round(bankroll, 2)})
 
                 else:
-                    # Hybrid: Elo + Home/Away + Shots + Sharp Pinnacle Steam
                     cands = []
                     for side_k, odd_v, res_c in [("H", oh, "H"), ("D", od, "D"), ("A", oa, "A")]:
                         if 1.40 <= odd_v <= 4.20:
@@ -849,38 +964,26 @@ def run_strict_pit_backtest(
                                 cands.append((side_k, odd_v, probs[side_k], edge_v, steam[side_k], ftr == res_c))
                     if cands:
                         cands.sort(key=lambda x: x[4] + x[3], reverse=True)
-                        chosen = cands[0]
+                        side_k, odd_v, p_v, edge_v, st_v, won = cands[0]
+                        pnl = bet_stake * (odd_v - 1.0) if won else -bet_stake
+                        bankroll += pnl
+                        peak = max(peak, bankroll)
+                        max_dd = max(max_dd, (peak - bankroll) / peak if peak > 0 else 0.0)
+                        trades.append({
+                            "Ημερομηνία": dt_cur.strftime("%Y-%m-%d"),
+                            "Αγώνας": f"{ht} vs {at}",
+                            "Σκορ": f"{int(row['FTHG'])}-{int(row['FTAG'])}",
+                            "Σημείο": PICK_LABELS_GR.get(side_k, side_k),
+                            "Απόδοση": round(odd_v, 2),
+                            "Steam %": round(st_v * 100.0, 1),
+                            "Ποντάρισμα €": round(bet_stake, 2),
+                            "Αποτέλεσμα": "✅ WIN" if won else "❌ LOSS",
+                            "Καθαρό €": round(pnl, 2),
+                            "Κεφάλαιο €": round(bankroll, 2),
+                        })
+                        eq_curve.append({"Date": dt_cur, "Bankroll": round(bankroll, 2)})
 
-                if chosen:
-                    side_k, odd_v, p_v, edge_v, st_v, won = chosen
-                    if use_compounding:
-                        bet_stake = smart_round_stake(bankroll * 0.025)
-                    else:
-                        bet_stake = float(stake_per_bet)
-                    bet_stake = min(bet_stake, bankroll)
-
-                    pnl = bet_stake * (odd_v - 1.0) if won else -bet_stake
-                    bankroll += pnl
-                    peak = max(peak, bankroll)
-                    max_dd = max(max_dd, (peak - bankroll) / peak if peak > 0 else 0.0)
-
-                    trades.append({
-                        "Ημερομηνία": dt_cur.strftime("%Y-%m-%d"),
-                        "Αγώνας": f"{ht} vs {at}",
-                        "Σκορ": f"{int(row['FTHG'])}-{int(row['FTAG'])}",
-                        "Σημείο": PICK_LABELS_GR.get(side_k, side_k),
-                        "Απόδοση": round(odd_v, 2),
-                        "Πιθανότητα %": round(p_v * 100.0, 1),
-                        "Edge %": round(edge_v * 100.0, 1),
-                        "Steam %": round(st_v * 100.0, 1),
-                        "Ποντάρισμα €": round(bet_stake, 2),
-                        "Αποτέλεσμα": "✅ WIN" if won else "❌ LOSS",
-                        "Καθαρό €": round(pnl, 2),
-                        "Κεφάλαιο €": round(bankroll, 2),
-                    })
-                    eq_curve.append({"Date": dt_cur, "Bankroll": round(bankroll, 2)})
-
-        # STRICTLY UPDATE STATS & ELO *AFTER* MATCH IS PLAYED
+        # STRICTLY UPDATE STATS & ELO *AFTER* MATCH
         hg, ag = float(row["FTHG"]), float(row["FTAG"])
         h_rec["h_gf"].append(hg); h_rec["h_ga"].append(ag); h_rec["h_games"] += 1
         a_rec["a_gf"].append(ag); a_rec["a_ga"].append(hg); a_rec["a_games"] += 1
@@ -890,22 +993,24 @@ def run_strict_pit_backtest(
             a_rec["a_sot"].append(float(row["AST"]))
         league_hg.append(hg); league_ag.append(ag)
 
-        # Elo update
         exp_h = 1.0 / (1.0 + 10.0 ** (-(elo_h + 65.0 - elo_a) / 400.0))
         act_h = 1.0 if hg > ag else (0.5 if hg == ag else 0.0)
-        mov_mult = math.log(abs(hg - ag) + 1.0) + 1.0
-        k_elo = 20.0 * mov_mult
+        k_elo = 20.0 * (math.log(abs(hg - ag) + 1.0) + 1.0)
         elo[ht] = elo_h + k_elo * (act_h - exp_h)
         elo[at] = elo_a + k_elo * ((1.0 - act_h) - (1.0 - exp_h))
 
     t_df = pd.DataFrame(trades)
     eq_df = pd.DataFrame(eq_curve)
     if t_df.empty:
-        return t_df, eq_df, {"bets": 0, "wins": 0, "win_rate": 0.0, "net_pnl": 0.0, "roi": 0.0, "max_dd": 0.0, "final_bank": initial_bankroll}
+        return t_df, eq_df, {"bets": 0, "wins": 0, "losses": 0, "win_rate": 0.0, "net_pnl": 0.0, "roi": 0.0, "pf": 0.0, "max_dd": 0.0, "final_bank": initial_bankroll}
 
     tot_staked = float(t_df["Ποντάρισμα €"].sum())
     net_pnl = float(t_df["Καθαρό €"].sum())
     wins = int((t_df["Αποτέλεσμα"] == "✅ WIN").sum())
+    gross_win = float(t_df.loc[t_df["Καθαρό €"] > 0, "Καθαρό €"].sum())
+    gross_loss = abs(float(t_df.loc[t_df["Καθαρό €"] < 0, "Καθαρό €"].sum()))
+    pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else 9.99
+
     metrics = {
         "bets": len(t_df),
         "wins": wins,
@@ -914,6 +1019,7 @@ def run_strict_pit_backtest(
         "total_staked": round(tot_staked, 2),
         "net_pnl": round(net_pnl, 2),
         "roi": round((net_pnl / tot_staked) * 100.0, 2) if tot_staked > 0 else 0.0,
+        "pf": pf,
         "max_dd": round(max_dd * 100.0, 1),
         "final_bank": round(bankroll, 2),
     }
@@ -921,11 +1027,11 @@ def run_strict_pit_backtest(
 
 
 # ==============================================================================
-# SIDEBAR
+# SIDEBAR — TRADING ACCOUNT CONTROLS
 # ==============================================================================
 with st.sidebar:
-    st.markdown("## 🎯 QUANT PITCH SNIPER")
-    st.caption("Μόνο ό,τι έχει πραγματικό edge — 0% φασαρία, 0% look-ahead.")
+    st.markdown("## 📈 QUANT PITCH TRADING")
+    st.caption("Δυάδες 1.40–1.95 • Διαχείριση Λογαριασμού • Εκθετικό Compounding")
     st.divider()
 
     coupon_date = st.date_input("📅 Ημερομηνία Κουπονιού", value=datetime.now())
@@ -948,25 +1054,29 @@ with st.sidebar:
     )
 
     st.divider()
-    st.markdown("### 💼 Κεφάλαιο & API")
-    user_bankroll = st.number_input("Κεφάλαιο Λογαριασμού (€)", min_value=20.0, max_value=100000.0, value=500.0, step=50.0)
-    rec_unit = smart_round_stake(user_bankroll * 0.025)
-    st.info(f"🎯 Προτεινόμενο καθαρό ποντάρισμα (2.5%): **€{rec_unit:.0f}** (στρογγυλεμένο, χωρίς δεκαδικά)")
+    st.markdown("### 💼 Διαχείριση Λογαριασμού (Trading Rules)")
+    user_bankroll = st.number_input("Τρέχον Κεφάλαιο Λογαριασμού (€)", min_value=20.0, max_value=100000.0, value=500.0, step=50.0)
+    risk_per_trade = st.slider("Ρίσκο ανά Δυάδα / Trade (% Κεφαλαίου)", min_value=1.0, max_value=8.0, value=3.5, step=0.5)
+    dd_brake_on = st.checkbox("🛡️ Drawdown Brake (Μισό ρίσκο αν DD ≥ 10%)", value=True)
 
+    rec_trade_stake = smart_round_stake(user_bankroll * (risk_per_trade / 100.0))
+    st.success(f"🎯 Ποντάρισμα Επόμενης Δυάδας: **€{rec_trade_stake:.0f}** (Καθαρό στρογγυλεμένο ποσό)")
+
+    st.divider()
     odds_api_key = st.text_input(
         "The Odds API Key (Δωρεάν • για Pinnacle Sharp)",
         type="password",
-        help="Δωρεάν στο the-odds-api.com (500 requests/μήνα) για σύγκριση Pinnacle vs Soft Bookmakers.",
+        help="Δωρεάν στο the-odds-api.com (500 requests/μήνα).",
     )
 
 # ==============================================================================
-# HEADER & 3 FOCUSED TABS ONLY
+# HEADER & 3 CLEAN TABS
 # ==============================================================================
 st.markdown(
     """
 <div class="terminal-header">
-    <p class="terminal-title">🎯 QUANT PITCH SNIPER // CLEAN QUANT EDITION</p>
-    <p class="terminal-sub">🎯 Safe 78%+ Sniper (2–4 Mismatches & Δυάδα) • 🦈 Elo + Home/Away + Sharp Pinnacle • 📊 Point-in-Time Backtest & League Audit</p>
+    <p class="terminal-title">📈 QUANT PITCH // 1.40–1.95 DOUBLES TRADING & COMPOUNDING TERMINAL</p>
+    <p class="terminal-sub">🎯 Δυάδες 1.40–1.95 (Trading Mode) • 🦈 Sharp Pinnacle +EV • 📊 Point-in-Time Exponential Backtest & League Audit</p>
 </div>
 """,
     unsafe_allow_html=True,
@@ -974,9 +1084,9 @@ st.markdown(
 
 tab1, tab2, tab3 = st.tabs(
     [
-        "🎯 Safe 78%+ Sniper (Σήμερα)",
-        "🦈 Sharp Pinnacle + Elo (Live +EV)",
-        "📊 Point-in-Time Backtest & Έλεγχος Πρωταθλημάτων",
+        "🎯 Δυάδες 1.40–1.95 & Εκθετικό Compounding",
+        "🦈 Sharp Pinnacle +EV (Μονά)",
+        "📊 Point-in-Time Backtest (Δυάδες & Πρωταθλήματα)",
     ]
 )
 
@@ -988,120 +1098,136 @@ with st.spinner("Φόρτωση αγώνων & βαθμολογιών..."):
     standings_map = cached_standings(slugs) if slugs else {}
 
 # ==============================================================================
-# TAB 1: SAFE 78%+ SNIPER
+# TAB 1: TRADING DOUBLES (1.40 - 1.95) & EXPONENTIAL COMPOUNDING
 # ==============================================================================
 with tab1:
-    st.subheader(f"🎯 Safe 78%+ Sniper — Μόνο τα Κορυφαία Mismatches ({coupon_date.strftime('%d/%m/%Y')})")
-    st.caption("Κόβει τα 15+ τυχαία ματς της ημέρας και κρατάει **μόνο 2–4 ακραία mismatches** (`1X`, `X2`, `Over 1.5`, `Under 3.5`) στο `1.16–1.48` με αυστηρό Zero Look-Ahead scrubber.")
+    st.subheader(f"🎯 Καθαρές Δυάδες Trading (1.40 – 1.95) — {coupon_date.strftime('%d/%m/%Y')}")
+    st.caption("Συνδυάζει **μόνο τα 2–4 ασφαλέστερα mismatches** σε δυάδες αυστηρά στο **1.40–1.95** με διαχείριση λογαριασμού σαν prop trading (σταθερό % ρίσκου, καθαρά ποσά, drawdown brake).")
 
-    sc1, sc2, sc3 = st.columns(3)
-    min_sniper_p = sc1.slider("Ελάχιστη Πιθανότητα Μοντέλου (%)", 72, 86, 78)
-    max_sniper_n = sc2.slider("Μέγιστες Επιλογές Ημέρας", 2, 6, 4)
-    sniper_stake = sc3.number_input("Ποντάρισμα Δυάδας / Μονού (€)", min_value=5.0, max_value=5000.0, value=float(rec_unit), step=5.0)
+    c_f1, c_f2, c_f3 = st.columns(3)
+    min_leg_p = c_f1.slider("Ελάχιστη Πιθανότητα ανά Ματς (%)", 70, 84, 75)
+    max_dbls = c_f2.slider("Μέγιστες Δυάδες Ημέρας (Risk Cap)", 1, 3, 2)
+    odd_band = c_f3.slider("Εύρος Απόδοσης Δυάδας", 1.35, 2.10, (1.40, 1.95), step=0.05)
 
-    sniper_picks = build_safe_sniper_slate(day_matches, standings_map, min_prob_pct=float(min_sniper_p), max_picks=int(max_sniper_n))
+    doubles, all_legs = build_trading_doubles_slate(
+        day_matches,
+        standings_map,
+        min_leg_prob=float(min_leg_p),
+        min_dbl_odd=float(odd_band[0]),
+        max_dbl_odd=float(odd_band[1]),
+        max_doubles=int(max_dbls),
+    )
 
-    if not sniper_picks:
-        st.info("Δεν υπάρχουν καθαρά 78%+ mismatches στις επιλεγμένες λίγκες σήμερα — και αυτό είναι **καλό** (δεν πιέζουμε στοιχήματα χωρίς αξία). Δοκίμασε να κατεβάσεις το όριο στο 75% ή να προσθέσεις λίγκες.")
+    if not doubles:
+        st.info(
+            f"Δεν βρέθηκε καθαρή δυάδα στο **{odd_band[0]:.2f}–{odd_band[1]:.2f}** με τα σημερινά αυστηρά κριτήρια. "
+            "Όπως στο trading: **No Setup = No Trade** (προστατεύεις το κεφάλαιο)."
+        )
     else:
-        # Build Clean Sniper Double from Top 2
-        if len(sniper_picks) >= 2:
-            d_legs = sniper_picks[:2]
-            d_odd = round(d_legs[0]["odd"] * d_legs[1]["odd"], 2)
-            d_prob = round((d_legs[0]["prob_pct"] / 100.0) * (d_legs[1]["prob_pct"] / 100.0) * 100.0, 1)
-            d_ret = round(sniper_stake * d_odd, 2)
+        for d_idx, dbl in enumerate(doubles, start=1):
+            l1, l2 = dbl["legs"][0], dbl["legs"][1]
+            box_cls = "double-box-won" if dbl["status"] == "won" else ("double-box-lost" if dbl["status"] == "lost" else "double-box")
+            odd_cls = "odd-pill-lost" if dbl["status"] == "lost" else "odd-pill"
+            ret_eur = round(rec_trade_stake * dbl["total_odd"], 2)
+            net_eur = round(ret_eur - rec_trade_stake, 2)
+
+            if dbl["status"] == "won":
+                st_badge = f"<span style='color:#00F5A0; font-weight:800;'>✅ ΚΕΡΔΙΣΜΕΝΗ ΔΥΑΔΑ (+€{net_eur:.2f})</span>"
+            elif dbl["status"] == "lost":
+                st_badge = f"<span style='color:#FF4D6D; font-weight:800;'>❌ ΧΑΜΕΝΗ ΔΥΑΔΑ (-€{rec_trade_stake:.0f})</span>"
+            else:
+                st_badge = f"<span style='color:#00D9F5; font-weight:700;'>⏳ ΑΝΟΙΚΤΗ (Πιθανό καθαρό +€{net_eur:.2f})</span>"
+
             st.markdown(
                 f"""
-                <div class="double-box">
+                <div class="{box_cls}">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                         <div>
-                            <span style="font-size:1.2rem; font-weight:800; color:#FFFFFF;">🎯 ΚΑΘΑΡΗ SNIPER ΔΥΑΔΑ ΗΜΕΡΑΣ</span><br>
-                            <span style="color:#9CB0C9; font-size:0.88rem;">1) <b>{d_legs[0]['match']}</b> → {d_legs[0]['pick_label']} (@ {d_legs[0]['odd']:.2f}) &nbsp;|&nbsp; 2) <b>{d_legs[1]['match']}</b> → {d_legs[1]['pick_label']} (@ {d_legs[1]['odd']:.2f})</span>
+                            <span style="font-size:1.18rem; font-weight:800; color:#FFFFFF;">🎯 TRADING ΔΥΑΔΑ #{d_idx}</span> &nbsp; {st_badge}<br>
+                            <small style="color:#9CB0C9;">Μέγεθος θέσης ({risk_per_trade:.1f}% λογαριασμού): <b>€{rec_trade_stake:.0f}</b> → Επιστροφή <b>€{ret_eur:.2f}</b></small>
                         </div>
                         <div style="text-align:right;">
-                            <span class="odd-pill">Απόδοση Δυάδας: {d_odd:.2f}</span> &nbsp;
-                            <span class="fair-pill">Συνδυαστική Πιθ.: {d_prob}%</span><br>
-                            <small style="color:#9CB0C9;">Με €{sniper_stake:.0f} → Επιστροφή <b>€{d_ret:.2f}</b></small>
+                            <span class="{odd_cls}">Απόδοση Δυάδας: {dbl['total_odd']:.2f}</span> &nbsp;
+                            <span class="fair-pill">Συνδ. Πιθανότητα: {dbl['combined_prob_pct']}%</span>
                         </div>
                     </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-        w_cnt = sum(1 for x in sniper_picks if x["status"] == "won")
-        l_cnt = sum(1 for x in sniper_picks if x["status"] == "lost")
-        p_cnt = sum(1 for x in sniper_picks if x["status"] == "pending")
-        st.markdown(f"#### 📋 Επιλογές Sniper ({len(sniper_picks)} ματς • {w_cnt}W / {l_cnt}L / {p_cnt}P)")
-
-        for idx, p in enumerate(sniper_picks, start=1):
-            card_cls = "sniper-card-lost" if p["status"] == "lost" else "sniper-card"
-            pick_cls = "pick-won" if p["status"] == "won" else ("pick-lost" if p["status"] == "lost" else "pick-pending")
-            odd_cls = "odd-pill-lost" if p["status"] == "lost" else "odd-pill"
-            status_line = (
-                f"<div style='color:#00F5A0; font-weight:800; margin-top:4px;'>✅ ΚΕΡΔΙΣΜΕΝΟ (+€{sniper_stake * (p['odd']-1.0):.2f})</div>"
-                if p["status"] == "won"
-                else ("<div style='color:#FF4D6D; font-weight:800; margin-top:4px;'>❌ ΧΑΜΕΝΟ</div>" if p["status"] == "lost" else "")
-            )
-            st.markdown(
-                f"""
-                <div class="{card_cls}">
-                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                        <span><b>#{idx} • {p['match']}</b> <small style="color:#8EA4C0;">({p['league']} • Σκορ/Ώρα: <b>{p['score']}</b>)</small></span>
-                        <span>
-                            <span class="{pick_cls}">{p['pick_label']}</span> &nbsp;
-                            <span class="{odd_cls}">@ {p['odd']:.2f}</span> &nbsp;
-                            <span class="fair-pill">Πιθανότητα: {p['prob_pct']}%</span>
-                        </span>
-                    </div>
-                    {status_line}
-                    <div style="margin-top:6px; font-size:0.84rem; color:#B6C8DD;">
-                        Θέση: <b>{p['rank_pair']}</b> | PPG: <b>{p['ppg_diff']}</b> | Μοντέλο xG: <b>{p['xg']}</b> | Πηγή Απόδοσης: <b>{p['odd_src']}</b>
+                    <hr style="border-color:#1E364D; margin:10px 0;">
+                    <div style="font-size:0.92rem; line-height:1.7;">
+                        <b>1)</b> {l1['match']} <small style="color:#8EA4C0;">({l1['league']} • Σκορ/Ώρα: <b>{l1['score']}</b>)</small> →
+                        <span class="{'pick-won' if l1['status']=='won' else ('pick-lost' if l1['status']=='lost' else 'pick-pending')}">{l1['pick_label']} @ {l1['odd']:.2f}</span>
+                        <small style="color:#9CB0C9;">(Πιθ. {l1['prob_pct']}% | xG {l1['xg']} | {l1['rank_pair']})</small><br>
+                        <b>2)</b> {l2['match']} <small style="color:#8EA4C0;">({l2['league']} • Σκορ/Ώρα: <b>{l2['score']}</b>)</small> →
+                        <span class="{'pick-won' if l2['status']=='won' else ('pick-lost' if l2['status']=='lost' else 'pick-pending')}">{l2['pick_label']} @ {l2['odd']:.2f}</span>
+                        <small style="color:#9CB0C9;">(Πιθ. {l2['prob_pct']}% | xG {l2['xg']} | {l2['rank_pair']})</small>
                     </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-        # Pre-Match Snapshot Lock
-        st.divider()
+        # Pre-Match Snapshot Lock for Doubles
         lk1, lk2 = st.columns(2)
         with lk1:
-            snap = {"locked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "date": date_str, "picks": sniper_picks}
+            snap = {"locked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "date": date_str, "stake": rec_trade_stake, "doubles": doubles}
             st.download_button(
-                "🔒 Κλείδωσε Προβλέψεις Πριν τη Σέντρα (.json)",
+                "🔒 Κλείδωσε Δυάδες Πριν τη Σέντρα (.json)",
                 data=json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8"),
-                file_name=f"sniper_locked_{date_str}.json",
+                file_name=f"trading_doubles_{date_str}.json",
                 mime="application/json",
                 use_container_width=True,
             )
         with lk2:
-            up = st.file_uploader("📂 Φόρτωσε Κλειδωμένο (.json) για Έλεγχο", type=["json"])
+            up = st.file_uploader("📂 Φόρτωσε Κλειδωμένες Δυάδες (.json) για Έλεγχο", type=["json"])
             if up is not None:
                 try:
                     ld = json.load(up)
                     sc_map = {str(m["event_id"]): m for m in day_matches}
-                    rows = []
-                    for it in ld.get("picks", []):
-                        ml = sc_map.get(str(it["event_id"]))
-                        sc_now = f"{ml['home_score']}-{ml['away_score']}" if (ml and ml["state"] in ("in", "post")) else "PRE"
-                        st_now = evaluate_pick_outcome(it["pick_code"], ml["state"] if ml else "pre", sc_now)
-                        rows.append({
-                            "Αγώνας": it["match"], "Κλειδωμένο Σημείο": it["pick_label"],
-                            "Απόδοση": it["odd"], "Σκορ": sc_now,
-                            "Αποτέλεσμα": "✅ ΚΕΡΔΙΣΜΕΝΟ" if st_now == "won" else ("❌ ΧΑΜΕΝΟ" if st_now == "lost" else "⏳ ΑΝΟΙΚΤΟ"),
-                        })
-                    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+                    g_rows = []
+                    for idx_d, d_it in enumerate(ld.get("doubles", []), start=1):
+                        sts = []
+                        desc = []
+                        for lg in d_it.get("legs", []):
+                            ml = sc_map.get(str(lg["event_id"]))
+                            sc_now = f"{ml['home_score']}-{ml['away_score']}" if (ml and ml["state"] in ("in", "post")) else "PRE"
+                            sts.append(evaluate_pick_outcome(lg["pick_code"], ml["state"] if ml else "pre", sc_now))
+                            desc.append(f"{lg['match']} ({lg['pick_code']} | {sc_now})")
+                        res_d = "❌ ΧΑΜΕΝΗ" if "lost" in sts else ("✅ ΚΕΡΔΙΣΜΕΝΗ" if all(x == "won" for x in sts) else "⏳ ΑΝΟΙΚΤΗ")
+                        g_rows.append({"Δυάδα": f"#{idx_d}", "Αγώνες": " + ".join(desc), "Απόδοση": d_it["total_odd"], "Αποτέλεσμα": res_d})
+                    st.dataframe(pd.DataFrame(g_rows), use_container_width=True, hide_index=True)
                 except Exception as e:
-                    st.error(f"Σφάλμα αρχείου: {e}")
+                    st.error(f"Σφάλμα: {e}")
+
+    # ---- EXPONENTIAL COMPOUNDING TRADING ROADMAP ----
+    st.divider()
+    st.markdown("### 📈 Πλάνο Εκθετικού Compounding (Διαχείριση Λογαριασμού σαν Trading)")
+    st.caption("Κάθε φορά που ανεβαίνει ο λογαριασμός σου, το ποντάρισμα προσαρμόζεται **εκθετικά** (% του τρέχοντος κεφαλαίου) σε καθαρά στρογγυλεμένα ποσά — και αν πέσεις σε drawdown, μικραίνει αυτόματα για να μην καείς ποτέ.")
+
+    ec1, ec2 = st.columns(2)
+    sim_avg_odd = ec1.slider("Μέση Απόδοση Δυάδας", 1.40, 1.95, 1.65, step=0.05)
+    sim_wr = ec2.slider("Στόχος Win Rate Δυάδων (%)", 55, 78, 66)
+
+    comp_map = build_exponential_compounding_roadmap(
+        start_bankroll=user_bankroll,
+        risk_pct=risk_per_trade,
+        avg_double_odd=sim_avg_odd,
+        win_rate_pct=sim_wr,
+    )
+    rm1, rm2, rm3 = st.columns(3)
+    rm1.metric("Breakeven Win Rate (για 0% ζημιά)", f"{comp_map['breakeven_wr']}%")
+    rm2.metric("Αναμενόμενο +EV ανά Δυάδα", f"{comp_map['ev_per_trade_pct']:+.2f}%")
+    rm3.metric("Καθαρό Ποντάρισμα Τώρα", f"€{rec_trade_stake:.0f}")
+
+    if comp_map["ev_per_trade_pct"] <= 0:
+        st.warning(f"⚠️ Με μέση απόδοση **{sim_avg_odd:.2f}**, χρειάζεσαι πάνω από **{comp_map['breakeven_wr']}%** επιτυχία στις δυάδες για να δουλέψει το εκθετικό compounding!")
+    st.dataframe(comp_map["roadmap_df"], use_container_width=True, hide_index=True)
 
 
 # ==============================================================================
-# TAB 2: SHARP PINNACLE + ELO LIVE +EV SCANNER
+# TAB 2: SHARP PINNACLE +EV SCANNER
 # ==============================================================================
 with tab2:
     st.subheader("🦈 Sharp Pinnacle +EV Scanner (Μέγιστο 5 Καθαρά Μονά)")
-    st.caption("Συγκρίνει την de-vigged πραγματική πιθανότητα της **Pinnacle** (το πιο «έξυπνο» χρήμα στον κόσμο) με τους soft bookmakers (Bet365, Stoiximan/Kaizen, Novibet κ.λπ.) και δείχνει μόνο όσα έχουν καθαρό **+EV**.")
+    st.caption("Συγκρίνει την de-vigged πραγματική πιθανότητα της **Pinnacle** με τους soft bookmakers και βγάζει μόνο καθαρά **+EV** μονά.")
 
     c1, c2, c3 = st.columns([2, 1, 1])
     sharp_league = c1.selectbox("Πρωτάθλημα για Pinnacle Scan:", list(ODDS_API_SPORTS.keys()))
@@ -1110,34 +1236,34 @@ with tab2:
 
     if run_sharp:
         if not odds_api_key:
-            st.warning("Βάλε το δωρεάν **The Odds API Key** στο αριστερό sidebar (0€, εγγραφή σε 10'' στο `the-odds-api.com`) για να τραβήξει ζωντανά τις αποδόσεις Pinnacle vs Soft Books.")
+            st.warning("Βάλε το δωρεάν **The Odds API Key** στο αριστερό sidebar (0€, `the-odds-api.com`).")
         else:
             with st.spinner("Σκανάρω Pinnacle vs Soft Bookmakers..."):
                 evs, err, rem = fetch_odds_api(odds_api_key, ODDS_API_SPORTS[sharp_league])
                 if err:
                     st.error(err)
                 else:
-                    st.caption(f"Σκαναρίστηκαν {len(evs)} αγώνες • Υπόλοιπο δωρεάν requests μήνα: `{rem}`")
+                    st.caption(f"Σκαναρίστηκαν {len(evs)} αγώνες • Υπόλοιπο requests μήνα: `{rem}`")
                     df_ev = scan_pinnacle_sharp_value(evs, min_ev_pct=min_ev_live, max_picks=5)
                     if df_ev.empty:
-                        st.info("Δεν υπάρχουν καθαρά +EV σημεία έναντι της Pinnacle αυτή τη στιγμή σε αυτή τη λίγκα.")
+                        st.info("Δεν υπάρχουν καθαρά +EV σημεία έναντι της Pinnacle αυτή τη στιγμή.")
                     else:
-                        st.success(f"Βρέθηκαν **{len(df_ev)}** αυστηρά +EV μονά έναντι Pinnacle (Προτεινόμενο ποντάρισμα: **€{rec_unit:.0f}** έκαστο):")
+                        st.success(f"Βρέθηκαν **{len(df_ev)}** +EV μονά (Ποντάρισμα: **€{rec_trade_stake:.0f}**):")
                         st.dataframe(df_ev, use_container_width=True, hide_index=True)
 
 
 # ==============================================================================
-# TAB 3: STRICT POINT-IN-TIME BACKTEST & MULTI-LEAGUE AUDIT
+# TAB 3: STRICT POINT-IN-TIME BACKTEST (1.40-1.95 DOUBLES + LEAGUE AUDIT)
 # ==============================================================================
 with tab3:
-    st.subheader("📊 Point-in-Time Backtest (Elo + Home/Away Splits + Shots + Pinnacle • 0% Look-Ahead)")
-    st.caption("Κάθε αγώνας υπολογίζεται **αυστηρά** με Elo, εντός/εκτός φόρμα, σουτ εντός εστίας (`HST`/`AST`) και πραγματικές αποδόσεις **πριν** τη σέντρα. Καμία κλεψιά.")
+    st.subheader("📊 Point-in-Time Backtest — Δυάδες 1.40–1.95 με Εκθετικό Compounding (0% Look-Ahead)")
+    st.caption("Ελέγχει **πραγματικά** αν οι δυάδες 1.40–1.95 με Elo + Εντός/Εκτός + Σουτ (`HST`/`AST`) & Drawdown Brake φέρνουν εκθετική καμπύλη κεφαλαίου πάνω σε πραγματικές ιστορικές αποδόσεις.")
 
     b1, b2, b3, b4 = st.columns(4)
     bt_strat = b1.selectbox(
         "Στρατηγική Backtest:",
         [
-            "🎯 Safe 78%+ Sniper (1X / X2 / U3.5 / O1.5)",
+            "📈 Trading Doubles (1.40–1.95) — Exponential Compounding",
             "🦈 Elo + Home/Away + Shots Value (1X2 Singles)",
             "🔥 Hybrid: Elo + Sharp Pinnacle Steam",
         ],
@@ -1146,12 +1272,11 @@ with tab3:
     bt_season = b3.selectbox("Σεζόν:", ["2526", "2425", "2324", "2223"], index=0)
     bt_book = b4.selectbox("Αληθινές Αποδόσεις:", ["Bet365", "Market Max", "Pinnacle Opening"])
 
-    p1, p2, p3, p4, p5 = st.columns(5)
-    bt_min_prob = p1.slider("Sniper Min Prob (%)", 70, 86, 77)
+    p1, p2, p3, p4 = st.columns(4)
+    bt_min_prob = p1.slider("Ελάχ. Πιθανότητα Ματς (%)", 70, 84, 74)
     bt_min_edge = p2.slider("Value Min Edge (%)", 2, 15, 6)
     bt_min_steam = p3.slider("Pinnacle Steam Drop (%)", 2, 15, 5)
-    bt_comp = p4.checkbox("Στρογγυλεμένο Compounding (2.5%)", value=True)
-    bt_flat_eur = p5.number_input("Σταθερό Ποντάρισμα (€)", min_value=5.0, max_value=1000.0, value=20.0, step=5.0)
+    bt_odd_rng = p4.slider("Εύρος Απόδοσης Δυάδας", 1.35, 2.10, (1.40, 1.95), step=0.05)
 
     d1, d2 = st.columns(2)
     bt_start = d1.date_input("Από Ημερομηνία", value=datetime(2024, 8, 1))
@@ -1159,7 +1284,7 @@ with tab3:
 
     col_run1, col_run2 = st.columns(2)
     run_single_bt = col_run1.button("⚡ Τρέξε Backtest Πρωταθλήματος", type="primary", use_container_width=True)
-    run_audit_bt = col_run2.button("🏆 Έλεγχος Όλων των Πρωταθλημάτων (Ποια να Κρατήσεις / Ποια να Κόψεις)", use_container_width=True)
+    run_audit_bt = col_run2.button("🏆 Έλεγχος Όλων των Πρωταθλημάτων (Ποια να Κρατήσεις)", use_container_width=True)
 
     if run_single_bt:
         with st.spinner("Τρέχω χρονολογικό Point-in-Time Backtest..."):
@@ -1170,30 +1295,33 @@ with tab3:
                 t_df, eq_df, met = run_strict_pit_backtest(
                     df_h,
                     strategy_mode=bt_strat,
-                    min_prob_sniper=bt_min_prob / 100.0,
+                    min_prob_leg=bt_min_prob / 100.0,
+                    min_dbl_odd=float(bt_odd_rng[0]),
+                    max_dbl_odd=float(bt_odd_rng[1]),
                     min_edge=bt_min_edge / 100.0,
                     min_steam_drop=bt_min_steam / 100.0,
                     odds_source=bt_book,
                     initial_bankroll=user_bankroll,
-                    stake_per_bet=bt_flat_eur,
-                    use_compounding=bt_comp,
+                    risk_pct=risk_per_trade,
+                    drawdown_brake=dd_brake_on,
                     start_date=bt_start,
                     end_date=bt_end,
                 )
                 if t_df.empty:
-                    st.warning("Δεν βρέθηκαν στοιχήματα με αυτά τα αυστηρά φίλτρα σε αυτή την περίοδο.")
+                    st.warning("Δεν βρέθηκαν αρκετές δυάδες/trades με αυτά τα φίλτρα σε αυτή την περίοδο.")
                 else:
-                    m1, m2, m3, m4, m5 = st.columns(5)
-                    m1.metric("Σύνολο Bets", f"{met['bets']} ({met['wins']}W-{met['losses']}L)")
-                    m2.metric("Πραγματικό Win Rate", f"{met['win_rate']}%")
+                    m1, m2, m3, m4, m5, m6 = st.columns(6)
+                    m1.metric("Trades", f"{met['bets']} ({met['wins']}W-{met['losses']}L)")
+                    m2.metric("Win Rate", f"{met['win_rate']}%")
                     m3.metric("Καθαρό Κέρδος", f"€{met['net_pnl']:+.2f}")
-                    m4.metric("Πραγματικό ROI", f"{met['roi']:+.2f}%")
-                    m5.metric("Max Drawdown", f"-{met['max_dd']}%")
+                    m4.metric("ROI", f"{met['roi']:+.2f}%")
+                    m5.metric("Profit Factor", f"{met['pf']:.2f}")
+                    m6.metric("Max Drawdown", f"-{met['max_dd']}%")
 
                     fig = go.Figure()
                     fig.add_trace(
                         go.Scatter(
-                            x=eq_df["Date"], y=eq_df["Bankroll"], mode="lines", name="Bankroll €",
+                            x=eq_df["Date"], y=eq_df["Bankroll"], mode="lines", name="Account Equity €",
                             line=dict(color="#00F5A0" if met["net_pnl"] >= 0 else "#FF4D6D", width=2.5),
                             fill="tozeroy",
                             fillcolor="rgba(0,245,160,0.08)" if met["net_pnl"] >= 0 else "rgba(255,77,109,0.08)",
@@ -1202,14 +1330,14 @@ with tab3:
                     fig.add_hline(y=user_bankroll, line_dash="dash", line_color="#6E85A3")
                     fig.update_layout(
                         template="plotly_dark", paper_bgcolor="#070B12", plot_bgcolor="#0D1522",
-                        title=f"Equity Curve — {bt_league} ({bt_season}) | Τελικό Κεφάλαιο: €{met['final_bank']:,.2f}",
+                        title=f"Account Equity Curve — {bt_league} ({bt_season}) | Final: €{met['final_bank']:,.2f}",
                         height=360, margin=dict(l=20, r=20, t=45, b=20),
                     )
                     st.plotly_chart(fig, use_container_width=True)
                     st.dataframe(t_df, use_container_width=True, hide_index=True)
 
     if run_audit_bt:
-        with st.spinner("Ελέγχω όλα τα πρωταθλήματα ένα-ένα για να βρω ποια βγάζουν κέρδος και ποια να κόψεις..."):
+        with st.spinner("Ελέγχω όλα τα πρωταθλήματα ένα-ένα..."):
             audit_rows = []
             for lbl, code in FD_LEAGUES.items():
                 df_l = cached_fd_csv(bt_season, code)
@@ -1218,13 +1346,15 @@ with tab3:
                 _, _, m_l = run_strict_pit_backtest(
                     df_l,
                     strategy_mode=bt_strat,
-                    min_prob_sniper=bt_min_prob / 100.0,
+                    min_prob_leg=bt_min_prob / 100.0,
+                    min_dbl_odd=float(bt_odd_rng[0]),
+                    max_dbl_odd=float(bt_odd_rng[1]),
                     min_edge=bt_min_edge / 100.0,
                     min_steam_drop=bt_min_steam / 100.0,
                     odds_source=bt_book,
                     initial_bankroll=user_bankroll,
-                    stake_per_bet=bt_flat_eur,
-                    use_compounding=bt_comp,
+                    risk_pct=risk_per_trade,
+                    drawdown_brake=dd_brake_on,
                     start_date=bt_start,
                     end_date=bt_end,
                 )
@@ -1232,8 +1362,9 @@ with tab3:
                     verdict = "✅ ΚΡΑΤΑ ΤΟ" if m_l["roi"] >= 2.0 else ("⚠️ ΟΡΙΑΚΟ" if m_l["roi"] >= -2.0 else "❌ ΚΟΨΕ ΤΟ")
                     audit_rows.append({
                         "Πρωτάθλημα": lbl,
-                        "Bets": m_l["bets"],
+                        "Trades": m_l["bets"],
                         "Win Rate %": m_l["win_rate"],
+                        "Profit Factor": m_l["pf"],
                         "Καθαρό €": m_l["net_pnl"],
                         "ROI %": m_l["roi"],
                         "Max DD %": m_l["max_dd"],
