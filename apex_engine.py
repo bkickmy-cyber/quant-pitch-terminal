@@ -25,9 +25,6 @@ def compute_fib_levels(swing_low: float, swing_high: float) -> dict:
 
 
 def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_price: float, ignore_mev_wicks: bool = True) -> dict:
-    """
-    Analyzes OHLCV candles to extract true ATH MC, drawdown %, Fib levels, and Wyckoff volume compression.
-    """
     if df is None or df.empty or current_price <= 0 or current_mc <= 0:
         return {
             "valid": False,
@@ -53,11 +50,7 @@ def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_pri
         ath_idx = df["high"].idxmax()
 
     pre_ath_df = df.loc[:ath_idx]
-    if not pre_ath_df.empty:
-        swing_low_price = float(pre_ath_df["low"].min())
-    else:
-        swing_low_price = low_price
-
+    swing_low_price = float(pre_ath_df["low"].min()) if not pre_ath_df.empty else low_price
     if swing_low_price >= ath_price * 0.95:
         swing_low_price = min(low_price, ath_price * 0.15)
 
@@ -82,9 +75,6 @@ def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_pri
     else:
         wyckoff_state = "TRANSITION / CHOP (Αναμονή για καθαρό Fib επίπεδο)"
 
-    fibs_mc = compute_fib_levels(low_mc, ath_mc)
-    fibs_price = compute_fib_levels(swing_low_price, ath_price)
-
     return {
         "valid": True,
         "ath_price": ath_price,
@@ -94,8 +84,8 @@ def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_pri
         "drawdown_pct": drawdown_pct,
         "vol_compression_ratio": vol_ratio,
         "wyckoff_state": wyckoff_state,
-        "fibs_mc": fibs_mc,
-        "fibs_price": fibs_price,
+        "fibs_mc": compute_fib_levels(low_mc, ath_mc),
+        "fibs_price": compute_fib_levels(swing_low_price, ath_price),
     }
 
 
@@ -107,7 +97,7 @@ def classify_wave(ath_mc: float, age_days: float) -> str:
     elif ath_mc >= 1_000_000:
         return "WAVE 1 — MICROCOSM ($1M-$5M ATH)"
     else:
-        return "MICRO-CAP / TRENCHES (<$1M ATH — Υψηλό ρίσκο rug)"
+        return "MICRO-CAP / TRENCHES (<$1M ATH)"
 
 
 def score_apex_setup(
@@ -121,6 +111,7 @@ def score_apex_setup(
     sells_24h: int,
     smart_money_status: str = "Neutral / Unchecked",
     fits_meta: bool = True,
+    whale_net_delta_usd: float = 0.0,
 ) -> dict:
     reasons = []
 
@@ -143,40 +134,47 @@ def score_apex_setup(
     score_p = 10
     if smart_money_status == "Accumulating (Nansen Green / Divergence)":
         score_p += 12
-        reasons.append("✅ P (Positioning): Smart Money συσσωρεύει στο dip (Nansen Divergence).")
+        reasons.append("✅ P (Positioning): Smart Money συσσωρεύει στο dip.")
     elif smart_money_status == "Holding Strong (No Major Outflows)":
         score_p += 8
-        reasons.append("✅ P (Positioning): Smart Money κρατάει τη θέση (Supply Control).")
+        reasons.append("✅ P (Positioning): Smart Money κρατάει τη θέση.")
     elif smart_money_status == "Distributing / Exiting (Nansen Red)":
         score_p -= 10
         reasons.append("❌ P (Positioning): Smart Money πουλάει — ΚΙΝΔΥΝΟΣ exit liquidity!")
     else:
-        reasons.append("ℹ️ P (Positioning): Έλεγξε το Nansen AI (δωρεάν για Solana) πριν μπεις.")
+        if whale_net_delta_usd > 5_000:
+            score_p += 8
+            reasons.append(f"🐋 P (On-Chain Flow): Θετικό Whale Net Delta (+${whale_net_delta_usd:,.0f})!")
+        elif whale_net_delta_usd < -5_000:
+            score_p -= 6
+            reasons.append(f"🔴 P (On-Chain Flow): Αρνητικό Whale Net Delta (${whale_net_delta_usd:,.0f}) — εκροές φαλαινών.")
+        else:
+            reasons.append("ℹ️ P (Positioning): Έλεγξε το Live Order Flow ή το Nansen AI.")
 
     if liquidity_usd >= 100_000 and current_mc >= 100_000:
         score_p += 3
     elif liquidity_usd < 30_000 or current_mc < 100_000:
         score_p -= 5
-        reasons.append("⚠️ P (Liquidity): Χαμηλή ρευστότητα ή MC < $100K (πρόσεχε slippage).")
+        reasons.append("⚠️ P (Liquidity): Χαμηλή ρευστότητα ή MC < $100K.")
 
     if not fits_meta:
         score_p -= 6
-        reasons.append("⚠️ Meta: Δεν ταιριάζει με το τρέχον Meta — ο Tyrelle αποφεύγει εκτός-Meta plays.")
+        reasons.append("⚠️ Meta: Δεν ταιριάζει με το τρέχον Meta.")
 
     score_p = max(0, min(25, score_p))
 
     if 58 <= drawdown_pct <= 82:
         score_e = 25
         zone_label = "SNIPER ZONE (0.618 – 0.786 Fib)"
-        reasons.append(f"✅ E (Fib Entry): Drawdown -{drawdown_pct:.1f}% — Ακριβώς στη ζώνη 0.618–0.786!")
+        reasons.append(f"✅ E (Fib Entry): Drawdown -{drawdown_pct:.1f}% — Ζώνη 0.618–0.786!")
     elif 82 < drawdown_pct <= 88.6:
         score_e = 17
         zone_label = "DEEP VALUE / LAST STAND (0.786 – 0.886 Fib)"
-        reasons.append(f"⚠️ E (Fib Entry): Drawdown -{drawdown_pct:.1f}% — Ζώνη 0.886 (αυστηρό SL από κάτω).")
+        reasons.append(f"⚠️ E (Fib Entry): Drawdown -{drawdown_pct:.1f}% — Ζώνη 0.886.")
     elif 45 <= drawdown_pct < 58:
         score_e = 14
         zone_label = "APPROACHING 0.618 (Βάλε Limit Order)"
-        reasons.append(f"⏳ E (Fib Entry): Drawdown -{drawdown_pct:.1f}% — Περίμενε το 0.618, μη βιάζεσαι.")
+        reasons.append(f"⏳ E (Fib Entry): Drawdown -{drawdown_pct:.1f}% — Περίμενε το 0.618.")
     elif drawdown_pct < 45:
         score_e = 5
         zone_label = "TOO HIGH / FOMO ZONE"
@@ -184,7 +182,7 @@ def score_apex_setup(
     else:
         score_e = 3
         zone_label = "BROKEN STRUCTURE (>88.6%)"
-        reasons.append(f"❌ E (Fib Entry): -{drawdown_pct:.1f}% από ATH — Έσπασε το 0.886 (90% πάνε στο 0).")
+        reasons.append(f"❌ E (Fib Entry): -{drawdown_pct:.1f}% από ATH — Έσπασε το 0.886.")
 
     if vol_compression_ratio <= 0.30 and drawdown_pct >= 55:
         score_x = 25
@@ -194,14 +192,14 @@ def score_apex_setup(
         reasons.append(f"✅ X (Volume): Όγκος στο {vol_compression_ratio*100:.0f}% του peak — Καλή συμπίεση.")
     elif vol_compression_ratio <= 0.80:
         score_x = 11
-        reasons.append(f"⚠️ X (Volume): Όγκος στο {vol_compression_ratio*100:.0f}% — Ακόμα αρκετός θόρυβος.")
+        reasons.append(f"⚠️ X (Volume): Όγκος στο {vol_compression_ratio*100:.0f}% — Ακόμα θόρυβος.")
     else:
         score_x = 5
-        reasons.append(f"❌ X (Volume): Πολύ υψηλός όγκος ({vol_compression_ratio*100:.0f}%) — Υψηλό volatility / scalpers.")
+        reasons.append(f"❌ X (Volume): Πολύ υψηλός όγκος ({vol_compression_ratio*100:.0f}%).")
 
     if age_days < 0.5:
         score_a = max(0, score_a - 5)
-        reasons.append("⚠️ Age: <12 ωρών — Νέο ζεύγος, κίνδυνος vamp/bundle (ο Tyrelle προτιμά 1–30 ημέρες).")
+        reasons.append("⚠️ Age: <12 ωρών — Κίνδυνος vamp/bundle.")
 
     total_score = score_a + score_p + score_e + score_x
 
@@ -212,7 +210,7 @@ def score_apex_setup(
     elif total_score >= 62 and drawdown_pct < 58:
         verdict = "⏳ WATCHLIST — SET LIMIT AT 0.618 / 0.786"
     elif total_score >= 60 and 58 <= drawdown_pct <= 88.6:
-        verdict = "🟡 CONDITIONAL ENTRY (Verify Nansen First)"
+        verdict = "🟡 CONDITIONAL ENTRY (Verify Order Flow / Nansen)"
     else:
         verdict = "🚫 PASS / WAIT (Negative EV)"
 
@@ -229,15 +227,17 @@ def score_apex_setup(
 
 
 def build_trade_plan(
-    portfolio_sol: float,
-    risk_per_trade_sol: float,
-    sol_price_usd: float,
+    portfolio_usd: float,
+    risk_per_trade_usd: float,
     fibs_mc: dict,
     current_mc: float,
     play_type: str,
     entry_style: str = "Ladder (40% @ 0.618 + 60% @ 0.786)",
     sl_mode: str = "Tight Stop (20% κάτω από Entry)",
 ) -> dict:
+    """
+    Multi-chain USD Trade Plan with Stop-Loss AND 'No Stop-Loss (Hold / Zero)' support.
+    """
     if not fibs_mc or current_mc <= 0:
         return {}
 
@@ -264,7 +264,11 @@ def build_trade_plan(
         avg_entry_mc = current_mc
         entries = [{"Step": "Market Entry (100%)", "Level": "Current MC", "Target MC ($)": current_mc, "Alloc (%)": 100}]
 
-    if "Tight" in sl_mode:
+    no_sl = "Χωρίς SL" in sl_mode or "No Stop" in sl_mode
+    if no_sl:
+        sl_mc = 0.0
+        stop_pct = 100.0
+    elif "Tight" in sl_mode:
         sl_mc = avg_entry_mc * 0.80
         stop_pct = 20.0
     elif "0.886" in sl_mode:
@@ -274,10 +278,9 @@ def build_trade_plan(
         sl_mc = avg_entry_mc * 0.60
         stop_pct = 40.0
 
-    raw_pos_sol = risk_per_trade_sol / (stop_pct / 100.0)
-    max_pos_sol = portfolio_sol * 0.15
-    pos_sol = min(raw_pos_sol, max_pos_sol)
-    actual_risk_sol = pos_sol * (stop_pct / 100.0)
+    raw_pos_usd = risk_per_trade_usd / (stop_pct / 100.0)
+    pos_usd = min(raw_pos_usd, portfolio_usd * 0.15)
+    actual_risk_usd = pos_usd * (stop_pct / 100.0)
 
     if "Tweet" in play_type or "Small Trend" in play_type:
         tps = [
@@ -285,40 +288,41 @@ def build_trade_plan(
             {"TP": "TP2 (ATH Retest)", "Level": "ATH (1.00)", "Target MC ($)": ath, "Sell (%)": 40},
             {"TP": "TP3 (Moonbag)", "Level": "Fib 1.618", "Target MC ($)": ext1618, "Sell (%)": 10},
         ]
-        mgmt_note = "⚡ Tweet/Trend Play: Τα trends πεθαίνουν γρήγορα. Πάρε γρήγορα κέρδη, ΜΗΝ παντρεύεσαι το bag."
+        mgmt_note = "⚡ Tweet/Trend Play: Πάρε γρήγορα κέρδη, ΜΗΝ παντρεύεσαι το bag."
     elif "Tech" in play_type or "Altcoin" in play_type:
         tps = [
             {"TP": "TP1 (Initial Out)", "Level": "ATH Retest (1.00)", "Target MC ($)": ath, "Sell (%)": 25},
             {"TP": "TP2 (Wave 2 Main)", "Level": "Fib 1.618", "Target MC ($)": ext1618, "Sell (%)": 50},
             {"TP": "TP3 (Wave 3 Goliath)", "Level": "Fib 2.618", "Target MC ($)": ext2618, "Sell (%)": 25},
         ]
-        mgmt_note = "🚀 Tech / Launchpad / Alt Play: Έχει δυναμική 3 κυμάτων. Βγάλε 75% μέχρι το 1.618 (ποτέ round-trip!) και κράτα 25% moonbag για Wave 3 όσο το Smart Money δεν κάνει distribution."
+        mgmt_note = "🚀 Tech / Launchpad / Alt Play: 75% έξω μέχρι το 1.618, 25% moonbag για Wave 3."
     else:
         tps = [
             {"TP": "TP1 (Derisk)", "Level": "ATH Retest (1.00)", "Target MC ($)": ath, "Sell (%)": 30},
             {"TP": "TP2 (Main Target)", "Level": "Fib 1.618", "Target MC ($)": ext1618, "Sell (%)": 45},
             {"TP": "TP3 (Runner)", "Level": "Fib 2.618", "Target MC ($)": ext2618, "Sell (%)": 25},
         ]
-        mgmt_note = "🔥 Viral Narrative / Meta Play: ΜΗΝ ανεβάζεις τα targets όταν ανεβαίνει το κερί! 75% έξω μέχρι το 1.618. Αν θες να ξαναμπείς, περίμενε νέο 70% dip."
+        mgmt_note = "🔥 Viral Narrative / Meta Play: ΜΗΝ ανεβάζεις targets στο πράσινο κερί! 75% έξω μέχρι το 1.618."
+
+    if no_sl:
+        mgmt_note += " | 🛡️ Λειτουργία ΧΩΡΙΣ Stop-Loss: Το μέγεθος θέσης είναι ίσο με το max ρίσκο σου (ασύμμετρο bet — δεν σε πετάει έξω το wick)."
 
     weighted_mult = sum((tp["Target MC ($)"] / avg_entry_mc) * (tp["Sell (%)"] / 100.0) for tp in tps)
-    expected_profit_sol = pos_sol * (weighted_mult - 1.0)
-    rr_ratio = expected_profit_sol / actual_risk_sol if actual_risk_sol > 0 else 0.0
+    expected_profit_usd = pos_usd * (weighted_mult - 1.0)
+    rr_ratio = expected_profit_usd / actual_risk_usd if actual_risk_usd > 0 else 0.0
     breakeven_winrate = (1.0 / (1.0 + rr_ratio)) * 100.0 if rr_ratio > 0 else 100.0
 
     return {
         "avg_entry_mc": avg_entry_mc,
         "sl_mc": sl_mc,
+        "no_sl": no_sl,
         "stop_pct": stop_pct,
-        "position_sol": pos_sol,
-        "position_usd": pos_sol * sol_price_usd,
-        "actual_risk_sol": actual_risk_sol,
-        "actual_risk_usd": actual_risk_sol * sol_price_usd,
+        "position_usd": pos_usd,
+        "actual_risk_usd": actual_risk_usd,
         "entries": entries,
         "tps": tps,
         "weighted_mult": weighted_mult,
-        "expected_profit_sol": expected_profit_sol,
-        "expected_profit_usd": expected_profit_sol * sol_price_usd,
+        "expected_profit_usd": expected_profit_usd,
         "rr_ratio": rr_ratio,
         "breakeven_winrate": breakeven_winrate,
         "mgmt_note": mgmt_note,

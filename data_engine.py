@@ -2,173 +2,275 @@ import time
 import requests
 import pandas as pd
 import streamlit as st
+from chains_config import CHAINS, DEXSCREENER_TO_CHAIN_NAME
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleApexTerminal/1.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleMultiTerminal/4.0)"}
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def get_sol_price_usd() -> float:
-    try:
-        r = requests.get(
-            "https://api.dexscreener.com/latest/dex/tokens/So11111111111111111111111111111111111111112",
-            headers=HEADERS,
-            timeout=8,
-        )
-        if r.status_code == 200:
-            pairs = r.json().get("pairs") or []
-            for p in pairs:
-                if p.get("chainId") == "solana" and p.get("quoteToken", {}).get("symbol") in ("USDC", "USDT"):
-                    return float(p.get("priceUsd", 180.0))
-    except Exception:
-        pass
-    return 180.0
+def get_native_prices_usd() -> dict:
+    """Fetches approximate USD prices for SOL, BNB, ETH."""
+    defaults = {"SOL": 180.0, "BNB": 650.0, "ETH": 3200.0}
+    queries = {
+        "SOL": "https://api.dexscreener.com/latest/dex/tokens/So11111111111111111111111111111111111111112",
+        "BNB": "https://api.dexscreener.com/latest/dex/tokens/0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
+    }
+    for sym, url in queries.items():
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=6)
+            if r.status_code == 200:
+                for p in (r.json().get("pairs") or []):
+                    if p.get("quoteToken", {}).get("symbol") in ("USDC", "USDT"):
+                        defaults[sym] = float(p.get("priceUsd", defaults[sym]))
+                        break
+        except Exception:
+            pass
+    return defaults
+
+
+def _normalize_dexscreener_pair(p: dict) -> dict | None:
+    cid = p.get("chainId", "")
+    chain_name = DEXSCREENER_TO_CHAIN_NAME.get(cid)
+    if not chain_name:
+        return None
+    cfg = CHAINS[chain_name]
+    ca = p.get("baseToken", {}).get("address")
+    if not ca:
+        return None
+    liq = float(p.get("liquidity", {}).get("usd", 0) or 0)
+    mc = float(p.get("marketCap") or p.get("fdv") or 0)
+    created_ms = p.get("pairCreatedAt")
+    age_days = ((time.time() * 1000 - created_ms) / 86_400_000) if created_ms else 99.0
+    tx24 = p.get("txns", {}).get("h24", {})
+    return {
+        "chain": chain_name,
+        "chain_short": cfg["short"],
+        "chain_badge": cfg["badge"],
+        "gecko_network": cfg["gecko_network"],
+        "dexscreener_id": cid,
+        "ca": ca,
+        "pair_address": p.get("pairAddress", ""),
+        "symbol": p.get("baseToken", {}).get("symbol", "UNKNOWN"),
+        "name": p.get("baseToken", {}).get("name", "Unknown"),
+        "dex": p.get("dexId", ""),
+        "price_usd": float(p.get("priceUsd") or 0),
+        "market_cap": mc,
+        "liquidity_usd": liq,
+        "vol_24h": float(p.get("volume", {}).get("h24") or 0),
+        "vol_6h": float(p.get("volume", {}).get("h6") or 0),
+        "vol_1h": float(p.get("volume", {}).get("h1") or 0),
+        "chg_24h": float(p.get("priceChange", {}).get("h24") or 0),
+        "buys_24h": int(tx24.get("buys") or 0),
+        "sells_24h": int(tx24.get("sells") or 0),
+        "age_days": max(0.01, age_days),
+        "gmgn_url": f"https://gmgn.ai/{cfg['gmgn_chain']}/token/{ca}",
+        "nansen_url": f"https://app.nansen.ai/token-god-mode?tokenAddress={ca}&chain={cfg['nansen_chain']}",
+        "dexscreener_url": f"https://dexscreener.com/{cid}/{ca}",
+        "explorer_url": cfg["explorer_token"].format(ca=ca),
+    }
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -> list[dict]:
+    """Batch-fetch token data from DexScreener for a specific chain."""
+    if not addresses or chain_name not in CHAINS:
+        return []
+    cid = CHAINS[chain_name]["dexscreener_id"]
+    results = []
+    for i in range(0, len(addresses), 25):
+        chunk = addresses[i : i + 25]
+        # Prefer chain-scoped v1 endpoint to prevent EVM address collisions
+        pairs = []
+        for url in [
+            f"https://api.dexscreener.com/tokens/v1/{cid}/{','.join(chunk)}",
+            f"https://api.dexscreener.com/latest/dex/tokens/{','.join(chunk)}",
+        ]:
+            try:
+                r = requests.get(url, headers=HEADERS, timeout=10)
+                if r.status_code == 200:
+                    payload = r.json()
+                    pairs = payload if isinstance(payload, list) else (payload.get("pairs") or [])
+                    if pairs:
+                        break
+            except Exception:
+                continue
+
+        best_by_ca = {}
+        for p in pairs:
+            if p.get("chainId") != cid:
+                continue
+            norm = _normalize_dexscreener_pair(p)
+            if not norm:
+                continue
+            ca_key = norm["ca"].lower()
+            if ca_key not in best_by_ca or norm["liquidity_usd"] > best_by_ca[ca_key]["liquidity_usd"]:
+                best_by_ca[ca_key] = norm
+        results.extend(best_by_ca.values())
+    return results
 
 
 @st.cache_data(ttl=90, show_spinner=False)
-def fetch_solana_trending_tokens(limit: int = 30) -> list[dict]:
-    addresses = []
-    seen = set()
-
-    for endpoint in [
-        "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1",
-        "https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1&sort=h24_volume_usd_desc",
-    ]:
-        try:
-            r = requests.get(endpoint, headers=HEADERS, timeout=10)
-            if r.status_code == 200:
-                data = r.json().get("data", [])
-                for item in data:
-                    rel = item.get("relationships", {}).get("base_token", {}).get("data", {})
-                    tid = rel.get("id", "")
-                    if tid.startswith("solana_"):
-                        ca = tid.replace("solana_", "")
-                        if ca not in seen and ca != "So11111111111111111111111111111111111111112":
-                            seen.add(ca)
-                            addresses.append(ca)
-        except Exception:
-            continue
-
+def fetch_multi_chain_trending_tokens(selected_chains: list[str], limit_per_chain: int = 12) -> list[dict]:
+    """
+    Scans Solana, Binance (BSC), and Robinhood Chain ALL TOGETHER.
+    Uses GeckoTerminal trending + top volume pools + DexScreener boosts per chain.
+    """
+    all_tokens = []
+    # Pre-fetch DexScreener boosts once
+    boosts_by_cid = {}
     try:
         r = requests.get("https://api.dexscreener.com/token-boosts/top/v1", headers=HEADERS, timeout=8)
         if r.status_code == 200:
             for item in r.json():
-                if item.get("chainId") == "solana":
-                    ca = item.get("tokenAddress")
-                    if ca and ca not in seen:
-                        seen.add(ca)
-                        addresses.append(ca)
+                cid = item.get("chainId", "")
+                ca = item.get("tokenAddress")
+                if cid and ca:
+                    boosts_by_cid.setdefault(cid, []).append(ca)
     except Exception:
         pass
 
-    addresses = addresses[:limit]
-    if not addresses:
-        return []
-
-    return fetch_tokens_by_addresses(addresses)
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def fetch_tokens_by_addresses(addresses: list[str]) -> list[dict]:
-    results = []
-    for i in range(0, len(addresses), 25):
-        chunk = addresses[i : i + 25]
-        url = f"https://api.dexscreener.com/latest/dex/tokens/{','.join(chunk)}"
-        try:
-            r = requests.get(url, headers=HEADERS, timeout=10)
-            if r.status_code != 200:
-                continue
-            pairs = r.json().get("pairs") or []
-            best_by_ca = {}
-            for p in pairs:
-                if p.get("chainId") != "solana":
-                    continue
-                ca = p.get("baseToken", {}).get("address")
-                if not ca:
-                    continue
-                liq = float(p.get("liquidity", {}).get("usd", 0) or 0)
-                if ca not in best_by_ca or liq > best_by_ca[ca]["liquidity_usd"]:
-                    mc = float(p.get("marketCap") or p.get("fdv") or 0)
-                    created_ms = p.get("pairCreatedAt")
-                    age_days = ((time.time() * 1000 - created_ms) / 86_400_000) if created_ms else 99.0
-                    tx24 = p.get("txns", {}).get("h24", {})
-                    best_by_ca[ca] = {
-                        "ca": ca,
-                        "pair_address": p.get("pairAddress", ""),
-                        "symbol": p.get("baseToken", {}).get("symbol", "UNKNOWN"),
-                        "name": p.get("baseToken", {}).get("name", "Unknown"),
-                        "dex": p.get("dexId", "raydium"),
-                        "price_usd": float(p.get("priceUsd") or 0),
-                        "market_cap": mc,
-                        "liquidity_usd": liq,
-                        "vol_24h": float(p.get("volume", {}).get("h24") or 0),
-                        "vol_6h": float(p.get("volume", {}).get("h6") or 0),
-                        "vol_1h": float(p.get("volume", {}).get("h1") or 0),
-                        "chg_24h": float(p.get("priceChange", {}).get("h24") or 0),
-                        "chg_6h": float(p.get("priceChange", {}).get("h6") or 0),
-                        "chg_1h": float(p.get("priceChange", {}).get("h1") or 0),
-                        "buys_24h": int(tx24.get("buys") or 0),
-                        "sells_24h": int(tx24.get("sells") or 0),
-                        "age_days": max(0.01, age_days),
-                        "gmgn_url": f"https://gmgn.ai/sol/token/{ca}",
-                        "nansen_url": f"https://app.nansen.ai/token-god-mode?tokenAddress={ca}&chain=solana",
-                        "dexscreener_url": f"https://dexscreener.com/solana/{ca}",
-                    }
-            results.extend(best_by_ca.values())
-        except Exception:
+    for chain_name in selected_chains:
+        cfg = CHAINS.get(chain_name)
+        if not cfg:
             continue
-    return results
+        net = cfg["gecko_network"]
+        cid = cfg["dexscreener_id"]
+        wrapped = cfg["native_wrapped"].lower()
+        addresses = []
+        seen = set()
+
+        for endpoint in [
+            f"https://api.geckoterminal.com/api/v2/networks/{net}/trending_pools?page=1",
+            f"https://api.geckoterminal.com/api/v2/networks/{net}/pools?page=1&sort=h24_volume_usd_desc",
+        ]:
+            try:
+                r = requests.get(endpoint, headers=HEADERS, timeout=10)
+                if r.status_code == 200:
+                    for item in r.json().get("data", []):
+                        tid = item.get("relationships", {}).get("base_token", {}).get("data", {}).get("id", "")
+                        prefix = f"{net}_"
+                        if tid.startswith(prefix):
+                            ca = tid[len(prefix):]
+                            if ca.lower() != wrapped and ca.lower() not in seen:
+                                seen.add(ca.lower())
+                                addresses.append(ca)
+            except Exception:
+                continue
+
+        # Add DexScreener boosts for this chain
+        for ca in boosts_by_cid.get(cid, []):
+            if ca.lower() not in seen and ca.lower() != wrapped:
+                seen.add(ca.lower())
+                addresses.append(ca)
+
+        addresses = addresses[:limit_per_chain]
+        if addresses:
+            all_tokens.extend(fetch_tokens_by_chain_and_addresses(chain_name, addresses))
+
+    return all_tokens
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def search_solana_token(query: str) -> list[dict]:
+def search_multi_chain_token(query: str, selected_chains: list[str] | None = None) -> list[dict]:
+    """
+    Searches across Solana, Binance (BSC), and Robinhood Chain ALL AT ONCE by Ticker, Name, or CA.
+    """
     q = query.strip()
     if not q:
         return []
-    if 30 <= len(q) <= 46 and " " not in q:
-        res = fetch_tokens_by_addresses([q])
-        if res:
-            return res
+    allowed_cids = {CHAINS[c]["dexscreener_id"] for c in (selected_chains or list(CHAINS.keys())) if c in CHAINS}
+
+    # Direct CA lookup (Solana base58 or EVM 0x...)
+    if (" " not in q) and (q.startswith("0x") and len(q) == 42 or (32 <= len(q) <= 46)):
+        try:
+            r = requests.get(f"https://api.dexscreener.com/latest/dex/tokens/{q}", headers=HEADERS, timeout=10)
+            if r.status_code == 200:
+                pairs = r.json().get("pairs") or []
+                best = {}
+                for p in pairs:
+                    if p.get("chainId") in allowed_cids:
+                        norm = _normalize_dexscreener_pair(p)
+                        if norm:
+                            k = (norm["chain"], norm["ca"].lower())
+                            if k not in best or norm["liquidity_usd"] > best[k]["liquidity_usd"]:
+                                best[k] = norm
+                if best:
+                    return sorted(best.values(), key=lambda x: x["liquidity_usd"], reverse=True)
+        except Exception:
+            pass
+
+    # General multi-chain search
     try:
         r = requests.get(f"https://api.dexscreener.com/latest/dex/search?q={q}", headers=HEADERS, timeout=10)
         if r.status_code == 200:
             pairs = r.json().get("pairs") or []
-            seen = set()
-            cas = []
+            best = {}
             for p in pairs:
-                if p.get("chainId") == "solana":
-                    ca = p.get("baseToken", {}).get("address")
-                    if ca and ca not in seen:
-                        seen.add(ca)
-                        cas.append(ca)
-                if len(cas) >= 10:
-                    break
-            if cas:
-                return fetch_tokens_by_addresses(cas)
+                if p.get("chainId") in allowed_cids:
+                    norm = _normalize_dexscreener_pair(p)
+                    if norm:
+                        k = (norm["chain"], norm["ca"].lower())
+                        if k not in best or norm["liquidity_usd"] > best[k]["liquidity_usd"]:
+                            best[k] = norm
+            if best:
+                return sorted(best.values(), key=lambda x: x["liquidity_usd"], reverse=True)[:15]
     except Exception:
         pass
     return []
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def fetch_ohlcv_geckoterminal(pair_address: str, timeframe: str = "hour", aggregate: int = 1, limit: int = 168) -> pd.DataFrame:
-    if not pair_address:
+def fetch_ohlcv_geckoterminal(
+    gecko_network: str,
+    pair_address: str,
+    timeframe: str = "hour",
+    aggregate: int = 1,
+    limit: int = 200,
+    before_timestamp: int | None = None,
+    deep_history_2022: bool = False,
+) -> pd.DataFrame:
+    """
+    Fetches historical OHLCV candles from GeckoTerminal for ANY supported network (solana, bsc, robinhood).
+    When deep_history_2022=True (on daily candles), chains up to 2 paginated calls using before_timestamp
+    to retrieve up to ~2,000 daily bars (~5.5 years, covering 2022 -> Dec 2026!).
+    """
+    if not pair_address or not gecko_network:
         return pd.DataFrame()
-    url = (
-        f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair_address}"
-        f"/ohlcv/{timeframe}?aggregate={aggregate}&limit={limit}&currency=usd"
-    )
-    try:
-        r = requests.get(url, headers=HEADERS, timeout=10)
-        if r.status_code != 200:
+
+    def _one_call(before_ts: int | None) -> pd.DataFrame:
+        url = (
+            f"https://api.geckoterminal.com/api/v2/networks/{gecko_network}/pools/{pair_address}"
+            f"/ohlcv/{timeframe}?aggregate={aggregate}&limit={min(1000, limit)}&currency=usd"
+        )
+        if before_ts is not None:
+            url += f"&before_timestamp={int(before_ts)}"
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=12)
+            if r.status_code != 200:
+                return pd.DataFrame()
+            ohlcv = r.json().get("data", {}).get("attributes", {}).get("ohlcv_list", [])
+            if not ohlcv:
+                return pd.DataFrame()
+            d = pd.DataFrame(ohlcv, columns=["ts", "open", "high", "low", "close", "volume"])
+            d["time"] = pd.to_datetime(d["ts"], unit="s")
+            for col in ["open", "high", "low", "close", "volume"]:
+                d[col] = d[col].astype(float)
+            return d
+        except Exception:
             return pd.DataFrame()
-        ohlcv = r.json().get("data", {}).get("attributes", {}).get("ohlcv_list", [])
-        if not ohlcv:
-            return pd.DataFrame()
-        df = pd.DataFrame(ohlcv, columns=["ts", "open", "high", "low", "close", "volume"])
-        df["time"] = pd.to_datetime(df["ts"], unit="s")
-        df = df.sort_values("time").reset_index(drop=True)
-        for col in ["open", "high", "low", "close", "volume"]:
-            df[col] = df[col].astype(float)
-        return df
-    except Exception:
+
+    df1 = _one_call(before_timestamp)
+    if df1.empty:
         return pd.DataFrame()
+
+    frames = [df1]
+    if deep_history_2022 and timeframe == "day" and len(df1) >= 800:
+        oldest_ts = int(df1["ts"].min())
+        # Fetch second historical chunk going back toward 2022
+        if oldest_ts > 1640995200:  # 2022-01-01 UTC
+            df2 = _one_call(oldest_ts)
+            if not df2.empty:
+                frames.append(df2)
+
+    full = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["ts"]).sort_values("time").reset_index(drop=True)
+    return full
