@@ -10,10 +10,10 @@ from scipy.stats import poisson
 import plotly.graph_objects as go
 
 # ==============================================================================
-# PAGE CONFIG & INSTITUTIONAL DARK STYLING
+# PAGE CONFIG & FORENSIC DARK TERMINAL STYLING
 # ==============================================================================
 st.set_page_config(
-    page_title="QUANT PITCH v2 // Sports Intelligence, Parlays & Arbitrage Terminal",
+    page_title="QUANT PITCH v3 // Inspector AI Brain & Sports Terminal",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -31,40 +31,48 @@ st.markdown(
         border-left: 4px solid #00F5A0;
         border-radius: 12px;
         padding: 18px 24px;
-        margin-bottom: 18px;
-    }
-    .terminal-title { font-size: 1.75rem; font-weight: 800; letter-spacing: 0.6px; color: #FFFFFF; margin: 0; }
-    .terminal-sub { color: #8EA4C0; font-size: 0.92rem; margin-top: 4px; }
-
-    .match-card {
-        background: #0D1522;
-        border: 1px solid #1B2A41;
-        border-radius: 12px;
-        padding: 14px 18px;
-        margin-bottom: 10px;
-    }
-    .ticket-box {
-        background: linear-gradient(145deg, #0D1726 0%, #0A1320 100%);
-        border: 1px solid #20344F;
-        border-radius: 14px;
-        padding: 16px 20px;
         margin-bottom: 16px;
+    }
+    .terminal-title { font-size: 1.7rem; font-weight: 800; letter-spacing: 0.5px; color: #FFFFFF; margin: 0; }
+    .terminal-sub { color: #94AAC6; font-size: 0.9rem; margin-top: 4px; }
+
+    .panel-card {
+        background: #0D1522;
+        border: 1px solid #1C2B42;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
+    }
+    .inspector-box {
+        background: linear-gradient(145deg, #0B192C 0%, #091220 65%, #092420 100%);
+        border: 1px solid #1E445A;
+        border-left: 4px solid #00D9F5;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
     }
     .fire-box {
         background: linear-gradient(135deg, #240D12 0%, #170F1E 50%, #0D1522 100%);
         border: 1.5px solid #FF5E3A;
         border-left: 5px solid #FF5E3A;
         border-radius: 14px;
-        padding: 18px 22px;
-        margin-bottom: 16px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
     }
     .joker-box {
         background: linear-gradient(135deg, #1A1030 0%, #10162B 60%, #0B1B2B 100%);
         border: 1.5px solid #A855F7;
         border-left: 5px solid #C084FC;
         border-radius: 14px;
-        padding: 18px 22px;
-        margin-bottom: 16px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
+    }
+    .leg-card {
+        background: #0A111D;
+        border: 1px solid #1B2B44;
+        border-radius: 12px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
     }
     .arb-card {
         background: linear-gradient(135deg, #09211B 0%, #0D1726 100%);
@@ -73,12 +81,13 @@ st.markdown(
         padding: 14px 18px;
         margin-bottom: 12px;
     }
-    .leg-row {
-        background: rgba(255, 255, 255, 0.03);
-        border: 1px solid #1E2E47;
-        border-radius: 10px;
-        padding: 12px 14px;
-        margin-top: 10px;
+    .odd-pill {
+        display: inline-block; background: rgba(0, 245, 160, 0.14); color: #00F5A0;
+        border: 1px solid #00F5A0; border-radius: 8px; padding: 3px 10px; font-weight: 800; font-size: 0.92rem;
+    }
+    .fair-pill {
+        display: inline-block; background: rgba(0, 217, 245, 0.12); color: #67E8F9;
+        border: 1px solid #0891B2; border-radius: 8px; padding: 3px 10px; font-weight: 700; font-size: 0.85rem;
     }
     .live-badge {
         display: inline-block; background: rgba(255, 59, 92, 0.16); color: #FF4D6D;
@@ -92,17 +101,20 @@ st.markdown(
         display: inline-block; background: rgba(142, 164, 192, 0.14); color: #9CB0C9;
         border: 1px solid #3C4F6B; border-radius: 999px; padding: 2px 10px; font-size: 0.75rem; font-weight: 700;
     }
-    .odd-pill {
-        display: inline-block; background: rgba(0, 245, 160, 0.14); color: #00F5A0;
-        border: 1px solid #00F5A0; border-radius: 8px; padding: 2px 10px; font-weight: 800; font-size: 0.9rem;
+    .bar-track {
+        width: 100%; height: 9px; background: #162236; border-radius: 999px; overflow: hidden; margin-top: 4px;
+    }
+    .bar-fill-green { height: 100%; background: linear-gradient(90deg, #00C896, #00F5A0); border-radius: 999px; }
+    .bar-fill-cyan { height: 100%; background: linear-gradient(90deg, #0284C7, #00D9F5); border-radius: 999px; }
+    .bar-fill-amber { height: 100%; background: linear-gradient(90deg, #D97706, #FBBF24); border-radius: 999px; }
+    .bar-fill-red { height: 100%; background: linear-gradient(90deg, #E11D48, #FF5E3A); border-radius: 999px; }
+    .danger-box {
+        background: rgba(255, 77, 109, 0.12); border: 1px solid #FF4D6D;
+        border-radius: 8px; padding: 8px 12px; margin-top: 8px; font-size: 0.85rem; color: #FFD0D8;
     }
     .alert-box {
         background: rgba(0, 245, 160, 0.10); border: 1px solid #00F5A0;
         border-radius: 8px; padding: 8px 12px; margin-top: 8px; font-size: 0.85rem; color: #B8FFE4;
-    }
-    .danger-box {
-        background: rgba(255, 77, 109, 0.12); border: 1px solid #FF4D6D;
-        border-radius: 8px; padding: 8px 12px; margin-top: 8px; font-size: 0.85rem; color: #FFD0D8;
     }
     div[data-testid="metric-container"] {
         background-color: #0D1522; border: 1px solid #1B2A41; border-radius: 10px; padding: 12px 16px;
@@ -121,7 +133,7 @@ st.markdown(
 )
 
 # ==============================================================================
-# CONSTANTS & DATA FEEDS
+# CONSTANTS & CONFIG
 # ==============================================================================
 ESPN_LEAGUES = {
     "🇬🇷 Super League Greece": "gre.1",
@@ -176,8 +188,8 @@ ODDS_API_SPORTS = {
 
 NEGATIVE_NEWS_KEYWORDS = [
     "injury", "injured", "out for", "suspended", "red card", "doubtful", "ruled out",
-    "misses", "sidelined", "hamstring", "acl", "surgery", "ban",
-    "sacked", "fired", "resign", "crisis", "unpaid", "strike", "protest", "rotated",
+    "misses", "sidelined", "hamstring", "acl", "surgery", "ban", "strike",
+    "sacked", "fired", "resign", "crisis", "unpaid", "protest", "rotated",
     "investigation", "match fixing", "fixing", "allegations", "sanction", "points deduction",
     "τραυματισμ", "εκτός αποστολής", "απουσίες", "τιμωρημέν", "απολύθ", "παραίτηση",
     "κρίση", "απλήρωτ", "ένταση", "πρόεδρος", "διαιτητ", "στημέν", "ύποπτ", "θλάση",
@@ -202,6 +214,33 @@ PICK_LABELS_GR = {
 }
 
 
+def md_bold_to_html(text):
+    """Safely convert **bold** markers inside HTML blocks to <b>bold</b>."""
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", str(text))
+
+
+def render_bar(label, pct, color_class="bar-fill-green", right_text=None):
+    pct_clamped = float(np.clip(pct, 0.0, 100.0))
+    r_txt = right_text if right_text is not None else f"{pct_clamped:.1f}%"
+    st.markdown(
+        f"""
+        <div style="margin-bottom:8px;">
+            <div style="display:flex; justify-content:space-between; font-size:0.83rem; color:#C8D8EA;">
+                <span>{label}</span>
+                <b>{r_txt}</b>
+            </div>
+            <div class="bar-track">
+                <div class="{color_class}" style="width:{pct_clamped:.1f}%;"></div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ==============================================================================
+# DATA FEEDS: ESPN LIVE & STANDINGS, GOOGLE NEWS, FOOTBALL-DATA, ODDS API
+# ==============================================================================
 def american_to_decimal(us_odd):
     try:
         val = float(us_odd)
@@ -504,7 +543,7 @@ def fetch_odds_api(api_key, sport_key, markets="h2h,totals", regions="eu,uk"):
 
 
 # ==============================================================================
-# QUANT MODEL: DIXON-COLES POISSON & POINT-IN-TIME BACKTESTER
+# QUANT MODEL & INSPECTOR AI BRAIN
 # ==============================================================================
 def dixon_coles_matrix(lam_h, lam_a, rho=-0.08, max_goals=8):
     lam_h = float(np.clip(lam_h, 0.15, 4.8))
@@ -550,6 +589,8 @@ def dixon_coles_matrix(lam_h, lam_a, rho=-0.08, max_goals=8):
         "NG": float(1.0 - p_btts),
         "likely_score": likely_score,
         "exp_total_goals": round(lam_h + lam_a, 2),
+        "lam_h": round(lam_h, 2),
+        "lam_a": round(lam_a, 2),
     }
 
 
@@ -564,223 +605,6 @@ def form_score(form_str):
     return float(np.sum(pts * weights) / np.sum(weights))
 
 
-def run_point_in_time_backtest(
-    df,
-    strategy_mode="Quant Value (Poisson+DC)",
-    market="1X2",
-    min_edge=0.05,
-    min_steam_drop=0.06,
-    min_games=5,
-    initial_bankroll=1000.0,
-    sizing_mode="Quarter Kelly",
-    flat_stake_pct=0.02,
-    max_odd=5.5,
-    odds_source="Market Max",
-):
-    team_stats = {}
-    league_hg_hist, league_ag_hist = [], []
-    bankroll, peak, max_dd = initial_bankroll, initial_bankroll, 0.0
-    trades = []
-    equity_curve = [{"Date": df["DateParsed"].iloc[0], "Bankroll": bankroll}]
-
-    def get_hist(team):
-        if team not in team_stats:
-            team_stats[team] = {
-                "h_gf": [], "h_ga": [], "a_gf": [], "a_ga": [],
-                "h_sot": [], "a_sot": [], "games": 0
-            }
-        return team_stats[team]
-
-    for _, row in df.iterrows():
-        ht, at = row["HomeTeam"], row["AwayTeam"]
-        h_rec, a_rec = get_hist(ht), get_hist(at)
-
-        if h_rec["games"] >= min_games and a_rec["games"] >= min_games and len(league_hg_hist) >= 20:
-            avg_hg = float(np.mean(league_hg_hist[-120:]))
-            avg_ag = float(np.mean(league_ag_hist[-120:]))
-
-            def smooth_mean(arr, prior, k=3.0):
-                recent = arr[-8:]
-                return (sum(recent) + k * prior) / (len(recent) + k)
-
-            h_att = smooth_mean(h_rec["h_gf"], avg_hg) / max(avg_hg, 0.5)
-            h_def = smooth_mean(h_rec["h_ga"], avg_ag) / max(avg_ag, 0.5)
-            a_att = smooth_mean(a_rec["a_gf"], avg_ag) / max(avg_ag, 0.5)
-            a_def = smooth_mean(a_rec["a_ga"], avg_hg) / max(avg_hg, 0.5)
-
-            if len(h_rec["h_sot"]) >= 3 and len(a_rec["a_sot"]) >= 3:
-                h_xg_proxy = float(np.mean(h_rec["h_sot"][-6:])) * 0.32
-                a_xg_proxy = float(np.mean(a_rec["a_sot"][-6:])) * 0.30
-                lam_h = 0.70 * (h_att * a_def * avg_hg) + 0.30 * h_xg_proxy
-                lam_a = 0.70 * (a_att * h_def * avg_ag) + 0.30 * a_xg_proxy
-            else:
-                lam_h = h_att * a_def * avg_hg
-                lam_a = a_att * h_def * avg_ag
-
-            probs = dixon_coles_matrix(lam_h, lam_a)
-            candidates = []
-
-            if market == "1X2":
-                col_map = {
-                    "Market Max": ("MaxH", "MaxD", "MaxA"),
-                    "Bet365": ("B365H", "B365D", "B365A"),
-                    "Pinnacle Opening": ("PSH", "PSD", "PSA"),
-                }[odds_source]
-                open_cols = ("PSH", "PSD", "PSA")
-                close_cols = ("PSCH", "PSCD", "PSCA")
-
-                for idx, (side, res_code) in enumerate([("H", "H"), ("D", "D"), ("A", "A")]):
-                    c_odd = col_map[idx]
-                    if c_odd not in df.columns or pd.isna(row.get(c_odd)):
-                        continue
-                    odd = float(row[c_odd])
-                    if odd <= 1.05 or odd > max_odd:
-                        continue
-                    fair_p = probs[side]
-                    edge = (fair_p * odd) - 1.0
-                    steam_drop = 0.0
-                    if open_cols[idx] in df.columns and close_cols[idx] in df.columns:
-                        o_val, cl_val = row.get(open_cols[idx]), row.get(close_cols[idx])
-                        if pd.notna(o_val) and pd.notna(cl_val) and float(o_val) > 1.0:
-                            steam_drop = (float(o_val) - float(cl_val)) / float(o_val)
-                    won = (row["FTR"] == res_code)
-                    candidates.append((side, odd, fair_p, edge, steam_drop, won))
-            else:
-                col_map = {
-                    "Market Max": ("Max>2.5", "Max<2.5"),
-                    "Bet365": ("B365>2.5", "B365<2.5"),
-                    "Pinnacle Opening": ("P>2.5", "P<2.5"),
-                }[odds_source]
-                open_cols = ("P>2.5", "P<2.5")
-                close_cols = ("PC>2.5", "PC<2.5")
-                total_goals = int(row["FTHG"]) + int(row["FTAG"])
-
-                for idx, (side, is_over) in enumerate([("O25", True), ("U25", False)]):
-                    c_odd = col_map[idx]
-                    if c_odd not in df.columns or pd.isna(row.get(c_odd)):
-                        continue
-                    odd = float(row[c_odd])
-                    if odd <= 1.05 or odd > max_odd:
-                        continue
-                    fair_p = probs[side]
-                    edge = (fair_p * odd) - 1.0
-                    steam_drop = 0.0
-                    if open_cols[idx] in df.columns and close_cols[idx] in df.columns:
-                        o_val, cl_val = row.get(open_cols[idx]), row.get(close_cols[idx])
-                        if pd.notna(o_val) and pd.notna(cl_val) and float(o_val) > 1.0:
-                            steam_drop = (float(o_val) - float(cl_val)) / float(o_val)
-                    won = (total_goals > 2) if is_over else (total_goals <= 2)
-                    candidates.append((side, odd, fair_p, edge, steam_drop, won))
-
-            qualified = []
-            for cand in candidates:
-                side, odd, fair_p, edge, steam_drop, won = cand
-                if strategy_mode == "Quant Value (Poisson+DC)" and edge >= min_edge:
-                    qualified.append(cand)
-                elif strategy_mode == "Smart Money Steam (Dropping Odds)" and steam_drop >= min_steam_drop:
-                    qualified.append(cand)
-                elif strategy_mode == "Hybrid: Quant + Smart Money" and edge >= (min_edge * 0.5) and steam_drop >= min_steam_drop:
-                    qualified.append(cand)
-
-            if qualified and bankroll > 5:
-                qualified.sort(key=lambda x: x[3] + x[4], reverse=True)
-                side, odd, fair_p, edge, steam_drop, won = qualified[0]
-
-                if sizing_mode == "Quarter Kelly":
-                    eff_p = (
-                        max(fair_p, (1.0 / odd) + 0.02)
-                        if strategy_mode == "Smart Money Steam (Dropping Odds)"
-                        else fair_p
-                    )
-                    kelly_f = max(0.0, ((eff_p * odd) - 1.0) / (odd - 1.0))
-                    stake_frac = min(0.05, kelly_f * 0.25)
-                    stake = max(bankroll * stake_frac, bankroll * 0.005)
-                else:
-                    stake = bankroll * flat_stake_pct
-
-                pnl = stake * (odd - 1.0) if won else -stake
-                bankroll += pnl
-                peak = max(peak, bankroll)
-                dd = (peak - bankroll) / peak if peak > 0 else 0.0
-                max_dd = max(max_dd, dd)
-
-                trades.append(
-                    {
-                        "Date": row["DateParsed"].strftime("%Y-%m-%d"),
-                        "Match": f"{ht} vs {at}",
-                        "Score": f"{int(row['FTHG'])}-{int(row['FTAG'])}",
-                        "Pick": side,
-                        "Odd": round(odd, 2),
-                        "Fair Odd": round(1.0 / max(fair_p, 0.01), 2),
-                        "Edge %": round(edge * 100, 1),
-                        "Steam Drop %": round(steam_drop * 100, 1),
-                        "Stake €": round(stake, 2),
-                        "Result": "✅ WIN" if won else "❌ LOSS",
-                        "PnL €": round(pnl, 2),
-                        "Bankroll €": round(bankroll, 2),
-                    }
-                )
-                equity_curve.append({"Date": row["DateParsed"], "Bankroll": round(bankroll, 2)})
-
-        hg, ag = float(row["FTHG"]), float(row["FTAG"])
-        h_rec["h_gf"].append(hg)
-        h_rec["h_ga"].append(ag)
-        h_rec["games"] += 1
-        a_rec["a_gf"].append(ag)
-        a_rec["a_ga"].append(hg)
-        a_rec["games"] += 1
-        if "HST" in df.columns and pd.notna(row.get("HST")):
-            h_rec["h_sot"].append(float(row["HST"]))
-        if "AST" in df.columns and pd.notna(row.get("AST")):
-            a_rec["a_sot"].append(float(row["AST"]))
-        league_hg_hist.append(hg)
-        league_ag_hist.append(ag)
-
-    return pd.DataFrame(trades), pd.DataFrame(equity_curve), max_dd
-
-
-def scan_historical_surebets(df):
-    arbs = []
-    if all(c in df.columns for c in ["MaxH", "MaxD", "MaxA"]):
-        for _, r in df.iterrows():
-            oh, od, oa = r["MaxH"], r["MaxD"], r["MaxA"]
-            if pd.notna(oh) and pd.notna(od) and pd.notna(oa) and min(oh, od, oa) > 1.0:
-                inv_sum = (1.0 / oh) + (1.0 / od) + (1.0 / oa)
-                if inv_sum < 1.0:
-                    roi = ((1.0 / inv_sum) - 1.0) * 100.0
-                    arbs.append(
-                        {
-                            "Date": r["DateParsed"].strftime("%Y-%m-%d"),
-                            "Match": f"{r['HomeTeam']} vs {r['AwayTeam']}",
-                            "Market": "1X2",
-                            "Max Odds": f"{oh:.2f} / {od:.2f} / {oa:.2f}",
-                            "Margin %": round(inv_sum * 100, 2),
-                            "Guaranteed Profit %": round(roi, 2),
-                        }
-                    )
-    if all(c in df.columns for c in ["Max>2.5", "Max<2.5"]):
-        for _, r in df.iterrows():
-            oo, ou = r["Max>2.5"], r["Max<2.5"]
-            if pd.notna(oo) and pd.notna(ou) and min(oo, ou) > 1.0:
-                inv_sum = (1.0 / oo) + (1.0 / ou)
-                if inv_sum < 1.0:
-                    roi = ((1.0 / inv_sum) - 1.0) * 100.0
-                    arbs.append(
-                        {
-                            "Date": r["DateParsed"].strftime("%Y-%m-%d"),
-                            "Match": f"{r['HomeTeam']} vs {r['AwayTeam']}",
-                            "Market": "Over/Under 2.5",
-                            "Max Odds": f"O:{oo:.2f} / U:{ou:.2f}",
-                            "Margin %": round(inv_sum * 100, 2),
-                            "Guaranteed Profit %": round(roi, 2),
-                        }
-                    )
-    return pd.DataFrame(arbs)
-
-
-# ==============================================================================
-# DAILY TICKET & PARLAY BUILDER
-# ==============================================================================
 def _lookup_standing(standings_dict, team_id, team_name):
     if not standings_dict:
         return None
@@ -805,21 +629,87 @@ def _motivation_note(rank, total_teams, team_name):
     return ""
 
 
-def _build_reason_gr(match, pick_code, odd, fair_odd, prob, edge_pct, lam_h, lam_a, h_st, a_st, h_news, a_news, odds_type):
-    reasons = []
+def inspector_ai_verdict(
+    match, h_st, a_st, h_news, a_news, probs, best_pick
+):
+    """
+    Forensic Inspector AI Brain:
+    Produces structured tactical, news/context, trap/risk, and market edge diagnostics.
+    """
     hn, an = match["home_name"], match["away_name"]
-    reasons.append(
-        f"**Μαθηματικό Μοντέλο (Dixon-Coles):** Προβάλλει **{lam_h:.2f} – {lam_a:.2f} xG** "
-        f"(πιθανότητα **{prob*100:.1f}%**, Δίκαιη Απόδοση **{fair_odd:.2f}** vs {odds_type} **{odd:.2f}** → Edge **{edge_pct:+.1f}%**)."
+    lam_h, lam_a = probs["lam_h"], probs["lam_a"]
+    exp_g = probs["exp_total_goals"]
+
+    # 1. Tactical & Statistical Angle
+    if h_st and a_st:
+        atk_edge_h = h_st["gf_pg"] - a_st["ga_pg"]
+        atk_edge_a = a_st["gf_pg"] - h_st["ga_pg"]
+        if atk_edge_h > 0.65:
+            tactical = f"Η {hn} έχει ξεκάθαρο επιθετικό πλεονέκτημα ({h_st['gf_pg']:.2f} GF/αγώνα απέναντι σε {a_st['ga_pg']:.2f} GA/αγώνα της {an})."
+        elif atk_edge_a > 0.65:
+            tactical = f"Η {an} απειλεί σοβαρά ({a_st['gf_pg']:.2f} GF/αγώνα απέναντι σε {h_st['ga_pg']:.2f} GA/αγώνα της {hn})."
+        else:
+            tactical = f"Σχετικά ισορροπημένο ζευγάρι στα xG ({lam_h:.2f} vs {lam_a:.2f}) με αναμενόμενα {exp_g:.2f} γκολ."
+    else:
+        tactical = f"Μοντέλο Dixon-Coles δίνει {lam_h:.2f} – {lam_a:.2f} αναμενόμενα γκολ (σύνολο {exp_g:.2f})."
+
+    # 2. News & Exogenous Factors Audit
+    risk_items = []
+    if h_news.get("neg_count", 0) > 0:
+        risk_items.append(f"{hn} έχει red flags ({', '.join(h_news['neg_flags'])})")
+    if a_news.get("neg_count", 0) > 0:
+        risk_items.append(f"{an} έχει red flags ({', '.join(a_news['neg_flags'])})")
+
+    if risk_items:
+        news_audit = "Εντοπίστηκαν εξωαγωνιστικά/ρεπορταζιακά σήματα: " + " | ".join(risk_items) + "."
+    else:
+        news_audit = "Δεν εντοπίστηκαν σοβαρά red flags απουσιών ή κρίσης στα πρόσφατα δημοσιεύματα."
+
+    # 3. Trap / Volatility Warning
+    trap_score = min(95, 18 + (len(risk_items) * 24) + (15 if match.get("state") == "in" else 0))
+    if match.get("state") == "in":
+        trap_note = f"LIVE IN-PLAY ({match.get('clock', '')}, σκορ {match.get('home_score')}-{match.get('away_score')}): το σκορ/χρόνος ήδη γράφει ιστορία — πρόσεξε καθυστερημένες προ-αγωνιστικές εκτιμήσεις."
+    elif probs["D"] >= 0.30:
+        trap_note = f"Υψηλή πιθανότητα ισοπαλίας ({probs['D']*100:.1f}%): κίνδυνος να «κολλήσει» το ματς αν αργήσει το πρώτο γκολ."
+    elif len(risk_items) >= 2:
+        trap_note = "Αυξημένη μεταβλητότητα (απουσίες/ειδήσεις και στις δύο πλευρές) → προτίμησε διπλή ευκαιρία ή χαμηλότερο stake."
+    else:
+        trap_note = "Κανονικό προφίλ μεταβλητότητας χωρίς έντονο σημάδι παγίδας."
+
+    # 4. Actionable Verdict
+    verdict = (
+        f"Κορυφαίο σήμα Inspector: <b>{best_pick['pick_label']}</b> @ <b>{best_pick['odd']:.2f}</b> "
+        f"(Fair <b>{best_pick['fair_odd']}</b>, Edge <b>{best_pick['edge_pct']:+.1f}%</b>, Confidence <b>{best_pick['conf_score']}/100</b>)."
+    )
+
+    return {
+        "tactical": tactical,
+        "news_audit": news_audit,
+        "trap_note": trap_note,
+        "trap_score": trap_score,
+        "verdict": verdict,
+    }
+
+
+def _build_reason_clean(
+    match, pick_code, odd, fair_odd, prob, edge_pct, lam_h, lam_a,
+    h_st, a_st, h_news, a_news, odds_type
+):
+    parts = []
+    hn, an = match["home_name"], match["away_name"]
+    parts.append(
+        f"<b>Μοντέλο Dixon-Coles:</b> {lam_h:.2f} – {lam_a:.2f} xG "
+        f"(Πιθ. <b>{prob*100:.1f}%</b>, Fair <b>{fair_odd:.2f}</b> vs {odds_type} <b>{odd:.2f}</b>, Edge <b>{edge_pct:+.1f}%</b>)."
     )
     if h_st and a_st:
-        reasons.append(
-            f"**Στατιστικά Σεζόν:** {hn} (#{h_st['rank']}, {h_st['gf_pg']:.2f} γκολ υπέρ / {h_st['ga_pg']:.2f} κατά) "
-            f"vs {an} (#{a_st['rank']}, {a_st['gf_pg']:.2f} υπέρ / {a_st['ga_pg']:.2f} κατά)."
+        parts.append(
+            f"<b>Στατιστικά:</b> {hn} (#{h_st['rank']}, {h_st['gf_pg']:.2f} GF / {h_st['ga_pg']:.2f} GA) "
+            f"vs {an} (#{a_st['rank']}, {a_st['gf_pg']:.2f} GF / {a_st['ga_pg']:.2f} GA)."
         )
     hf, af = match.get("home_form", ""), match.get("away_form", "")
     if hf or af:
-        reasons.append(f"**Φόρμα Τελευταίων Αγώνων:** {hn} `{hf or '-'}` | {an} `{af or '-'}`.")
+        parts.append(f"<b>Φόρμα:</b> {hn} [{hf or '-'}] | {an} [{af or '-'}].")
+
     m_notes = []
     if h_st:
         n1 = _motivation_note(h_st["rank"], h_st["total_teams"], hn)
@@ -830,27 +720,144 @@ def _build_reason_gr(match, pick_code, odd, fair_odd, prob, edge_pct, lam_h, lam
         if n2:
             m_notes.append(n2)
     if m_notes:
-        reasons.append("**Κίνητρο & Βαθμολογία:** " + " • ".join(m_notes) + ".")
+        parts.append("<b>Κίνητρο:</b> " + " • ".join(m_notes) + ".")
 
     news_notes = []
     if h_news and h_news.get("neg_count", 0) > 0:
-        news_notes.append(f"⚠️ {hn}: εντοπίστηκαν red flags ({', '.join(h_news['neg_flags'])})")
+        news_notes.append(f"{hn} red flags: {', '.join(h_news['neg_flags'])}")
     elif h_news and h_news.get("pos_count", 0) > 0:
-        news_notes.append(f"✅ {hn}: θετικό κλίμα στα ρεπορτάζ ({', '.join(h_news['pos_flags'])})")
+        news_notes.append(f"{hn} θετικά νέα: {', '.join(h_news['pos_flags'])}")
     if a_news and a_news.get("neg_count", 0) > 0:
-        news_notes.append(f"⚠️ {an}: εντοπίστηκαν red flags ({', '.join(a_news['neg_flags'])})")
+        news_notes.append(f"{an} red flags: {', '.join(a_news['neg_flags'])}")
     elif a_news and a_news.get("pos_count", 0) > 0:
-        news_notes.append(f"✅ {an}: θετικό κλίμα στα ρεπορτάζ ({', '.join(a_news['pos_flags'])})")
+        news_notes.append(f"{an} θετικά νέα: {', '.join(a_news['pos_flags'])}")
 
     if news_notes:
-        reasons.append("**Ειδήσεις & Παράγοντες:** " + " | ".join(news_notes) + ".")
+        parts.append("<b>Ρεπορτάζ/Παράγοντες:</b> " + " | ".join(news_notes) + ".")
     else:
-        reasons.append("**Ειδήσεις & Παράγοντες:** Καθαρό ρεπορτάζ χωρίς έκτακτα red flags τραυματισμών/κρίσης.")
-    return " ".join(reasons)
+        parts.append("<b>Ρεπορτάζ/Παράγοντες:</b> Χωρίς έκτακτα red flags απουσιών/κρίσης.")
+
+    return " ".join(parts)
+
+
+def analyze_single_match_deep(m, standings_map, news_cache=None):
+    """Complete Inspector + Quant analysis for a single match, returning all markets & odds."""
+    if news_cache is None:
+        news_cache = {}
+    slug = m["league_slug"]
+    st_dict = standings_map.get(slug, {})
+    h_st = _lookup_standing(st_dict, m.get("home_id"), m["home_name"])
+    a_st = _lookup_standing(st_dict, m.get("away_id"), m["away_name"])
+
+    avg_h, avg_a = 1.48, 1.18
+    if h_st and a_st:
+        k = 3.0
+        h_gf = (h_st["gf_pg"] * h_st["gp"] + k * avg_h) / (h_st["gp"] + k)
+        h_ga = (h_st["ga_pg"] * h_st["gp"] + k * avg_a) / (h_st["gp"] + k)
+        a_gf = (a_st["gf_pg"] * a_st["gp"] + k * avg_a) / (a_st["gp"] + k)
+        a_ga = (a_st["ga_pg"] * a_st["gp"] + k * avg_h) / (a_st["gp"] + k)
+        lam_h = ((h_gf / avg_h) * (a_ga / avg_h) * avg_h) * 1.08
+        lam_a = ((a_gf / avg_a) * (h_ga / avg_a) * avg_a) * 0.94
+    else:
+        lam_h, lam_a = avg_h, avg_a
+
+    h_form_val = form_score(m.get("home_form", ""))
+    a_form_val = form_score(m.get("away_form", ""))
+    lam_h *= 1.0 + (h_form_val - 0.5) * 0.24 - (a_form_val - 0.5) * 0.10
+    lam_a *= 1.0 + (a_form_val - 0.5) * 0.24 - (h_form_val - 0.5) * 0.10
+
+    empty_news = {"neg_count": 0, "pos_count": 0, "neg_flags": [], "pos_flags": [], "headline": "", "net_impact": 0.0}
+    h_news = news_cache.get(m["home_name"], empty_news)
+    a_news = news_cache.get(m["away_name"], empty_news)
+    lam_h *= (1.0 + h_news["net_impact"] - (a_news["net_impact"] * 0.4))
+    lam_a *= (1.0 + a_news["net_impact"] - (h_news["net_impact"] * 0.4))
+
+    base_probs = dixon_coles_matrix(
+        ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.42,
+        ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.15,
+    )
+    probs = dixon_coles_matrix(lam_h, lam_a)
+    espn_ml = m.get("espn_ml", {})
+
+    market_rows = []
+    for code in ["H", "D", "A", "1X", "X2", "O25", "U25", "BTTS"]:
+        true_p = probs[code]
+        if true_p <= 0.05 or true_p >= 0.96:
+            continue
+        fair_odd = 1.0 / true_p
+        if code in espn_ml and espn_ml[code]:
+            mkt_odd = float(espn_ml[code])
+            odds_type = "Live Odd"
+        else:
+            base_p = max(0.08, min(0.90, base_probs[code]))
+            mkt_odd = round(max(1.12, (1.0 / base_p) * 0.955), 2)
+            odds_type = "Est. Odd"
+
+        edge_pct = ((true_p * mkt_odd) - 1.0) * 100.0
+        news_bonus = 0.0
+        if code in ("H", "1X") and (a_news["neg_count"] > 0 or h_news["pos_count"] > 0):
+            news_bonus += 8.0
+        elif code in ("A", "X2") and (h_news["neg_count"] > 0 or a_news["pos_count"] > 0):
+            news_bonus += 8.0
+        elif code in ("O25", "BTTS") and (lam_h + lam_a >= 2.85):
+            news_bonus += 6.0
+        elif code == "U25" and (lam_h + lam_a <= 2.15):
+            news_bonus += 6.0
+
+        conf_score = float(np.clip(
+            (true_p * 62.0) + (max(edge_pct, -5.0) * 2.2) + news_bonus + (6.0 if (h_st and a_st) else 0.0),
+            20.0, 96.0,
+        ))
+
+        reason = _build_reason_clean(
+            m, code, mkt_odd, fair_odd, true_p, edge_pct,
+            lam_h, lam_a, h_st, a_st, h_news, a_news, odds_type
+        )
+
+        market_rows.append(
+            {
+                "event_id": m["event_id"],
+                "league": m["league_label"],
+                "kickoff": m["detail"],
+                "state": m["state"],
+                "match": f"{m['home_name']} vs {m['away_name']}",
+                "home_name": m["home_name"],
+                "away_name": m["away_name"],
+                "pick_code": code,
+                "pick_label": PICK_LABELS_GR[code],
+                "odd": round(mkt_odd, 2),
+                "odds_type": odds_type,
+                "fair_odd": round(fair_odd, 2),
+                "prob_pct": round(true_p * 100.0, 1),
+                "edge_pct": round(edge_pct, 1),
+                "conf_score": round(conf_score, 1),
+                "exp_goals": probs["exp_total_goals"],
+                "likely_score": probs["likely_score"],
+                "news_flags": h_news["neg_count"] + a_news["neg_count"],
+                "reason": reason,
+            }
+        )
+
+    best_pick = max(market_rows, key=lambda x: x["conf_score"] + max(x["edge_pct"], 0) * 1.3) if market_rows else None
+    inspector = inspector_ai_verdict(m, h_st, a_st, h_news, a_news, probs, best_pick) if best_pick else {}
+
+    return {
+        "match": m,
+        "h_st": h_st,
+        "a_st": a_st,
+        "h_news": h_news,
+        "a_news": a_news,
+        "probs": probs,
+        "markets": market_rows,
+        "best_pick": best_pick,
+        "inspector": inspector,
+    }
 
 
 def analyze_daily_slate(matches, standings_map, scan_news=True, max_news_matches=14):
-    active_matches = [m for m in matches if m["state"] in ("pre", "in")]
+    # Prioritize upcoming ('pre') matches for pre-match tickets
+    pre_matches = [m for m in matches if m["state"] == "pre"]
+    active_matches = pre_matches if pre_matches else [m for m in matches if m["state"] in ("pre", "in")]
     if not active_matches:
         active_matches = matches[:20]
 
@@ -871,98 +878,15 @@ def analyze_daily_slate(matches, standings_map, scan_news=True, max_news_matches
                     news_cache[t_name] = {"neg_count": 0, "pos_count": 0, "neg_flags": [], "pos_flags": [], "headline": "", "net_impact": 0.0}
 
     analyzed_picks = []
+    match_reports = []
     for m in active_matches:
-        slug = m["league_slug"]
-        st_dict = standings_map.get(slug, {})
-        h_st = _lookup_standing(st_dict, m.get("home_id"), m["home_name"])
-        a_st = _lookup_standing(st_dict, m.get("away_id"), m["away_name"])
+        rep = analyze_single_match_deep(m, standings_map, news_cache=news_cache)
+        match_reports.append(rep)
+        for mk in rep["markets"]:
+            if 0.14 < (mk["prob_pct"] / 100.0) < 0.88:
+                analyzed_picks.append(mk)
 
-        avg_h, avg_a = 1.48, 1.18
-        if h_st and a_st:
-            k = 3.0
-            h_gf = (h_st["gf_pg"] * h_st["gp"] + k * avg_h) / (h_st["gp"] + k)
-            h_ga = (h_st["ga_pg"] * h_st["gp"] + k * avg_a) / (h_st["gp"] + k)
-            a_gf = (a_st["gf_pg"] * a_st["gp"] + k * avg_a) / (a_st["gp"] + k)
-            a_ga = (a_st["ga_pg"] * a_st["gp"] + k * avg_h) / (a_st["gp"] + k)
-            lam_h = ((h_gf / avg_h) * (a_ga / avg_h) * avg_h) * 1.08
-            lam_a = ((a_gf / avg_a) * (h_ga / avg_a) * avg_a) * 0.94
-        else:
-            lam_h, lam_a = avg_h, avg_a
-
-        h_form_val = form_score(m.get("home_form", ""))
-        a_form_val = form_score(m.get("away_form", ""))
-        lam_h *= 1.0 + (h_form_val - 0.5) * 0.24 - (a_form_val - 0.5) * 0.10
-        lam_a *= 1.0 + (a_form_val - 0.5) * 0.24 - (h_form_val - 0.5) * 0.10
-
-        empty_news = {"neg_count": 0, "pos_count": 0, "neg_flags": [], "pos_flags": [], "headline": "", "net_impact": 0.0}
-        h_news = news_cache.get(m["home_name"], empty_news)
-        a_news = news_cache.get(m["away_name"], empty_news)
-        lam_h *= (1.0 + h_news["net_impact"] - (a_news["net_impact"] * 0.4))
-        lam_a *= (1.0 + a_news["net_impact"] - (h_news["net_impact"] * 0.4))
-
-        base_probs = dixon_coles_matrix(
-            ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.42,
-            ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.15,
-        )
-        probs = dixon_coles_matrix(lam_h, lam_a)
-        espn_ml = m.get("espn_ml", {})
-
-        for code in ["H", "D", "A", "1X", "X2", "O25", "U25", "BTTS"]:
-            true_p = probs[code]
-            if true_p <= 0.14 or true_p >= 0.88:
-                continue
-            fair_odd = 1.0 / true_p
-            if code in espn_ml and espn_ml[code]:
-                mkt_odd = float(espn_ml[code])
-                odds_type = "Live Odd"
-            else:
-                base_p = max(0.08, min(0.90, base_probs[code]))
-                mkt_odd = round(max(1.12, (1.0 / base_p) * 0.955), 2)
-                odds_type = "Est. Odd"
-
-            edge_pct = ((true_p * mkt_odd) - 1.0) * 100.0
-            news_bonus = 0.0
-            if code in ("H", "1X") and (a_news["neg_count"] > 0 or h_news["pos_count"] > 0):
-                news_bonus += 8.0
-            elif code in ("A", "X2") and (h_news["neg_count"] > 0 or a_news["pos_count"] > 0):
-                news_bonus += 8.0
-            elif code in ("O25", "BTTS") and (lam_h + lam_a >= 2.85):
-                news_bonus += 6.0
-            elif code == "U25" and (lam_h + lam_a <= 2.15):
-                news_bonus += 6.0
-
-            conf_score = np.clip(
-                (true_p * 62.0) + (max(edge_pct, -5.0) * 2.2) + news_bonus + (6.0 if (h_st and a_st) else 0.0),
-                20.0, 96.0,
-            )
-            reason = _build_reason_gr(
-                m, code, mkt_odd, fair_odd, true_p, edge_pct,
-                lam_h, lam_a, h_st, a_st, h_news, a_news, odds_type
-            )
-            analyzed_picks.append(
-                {
-                    "event_id": m["event_id"],
-                    "league": m["league_label"],
-                    "kickoff": m["detail"],
-                    "state": m["state"],
-                    "match": f"{m['home_name']} vs {m['away_name']}",
-                    "home_name": m["home_name"],
-                    "away_name": m["away_name"],
-                    "pick_code": code,
-                    "pick_label": PICK_LABELS_GR[code],
-                    "odd": round(mkt_odd, 2),
-                    "odds_type": odds_type,
-                    "fair_odd": round(fair_odd, 2),
-                    "prob_pct": round(true_p * 100.0, 1),
-                    "edge_pct": round(edge_pct, 1),
-                    "conf_score": round(float(conf_score), 1),
-                    "exp_goals": probs["exp_total_goals"],
-                    "likely_score": probs["likely_score"],
-                    "news_flags": h_news["neg_count"] + a_news["neg_count"],
-                    "reason": reason,
-                }
-            )
-    return analyzed_picks
+    return analyzed_picks, match_reports
 
 
 def _pick_unique_matches(candidates, n, min_odd=1.20, max_odd=10.0, allowed_codes=None, sort_key="conf_score", used_ids=None):
@@ -1044,86 +968,190 @@ def build_daily_tickets(analyzed_picks):
 
 
 # ==============================================================================
-# CACHED WRAPPERS & UI HELPERS
+# POINT-IN-TIME BACKTESTER & ODDS SCANNER
 # ==============================================================================
-@st.cache_data(ttl=45, show_spinner=False)
-def cached_espn_matches(selected_labels_tuple, date_str):
-    return fetch_all_espn_matches(list(selected_labels_tuple), date_str=date_str)
+def run_point_in_time_backtest(
+    df, strategy_mode="Quant Value (Poisson+DC)", market="1X2",
+    min_edge=0.05, min_steam_drop=0.06, min_games=5,
+    initial_bankroll=1000.0, sizing_mode="Quarter Kelly",
+    flat_stake_pct=0.02, max_odd=5.5, odds_source="Market Max",
+):
+    team_stats = {}
+    league_hg_hist, league_ag_hist = [], []
+    bankroll, peak, max_dd = initial_bankroll, initial_bankroll, 0.0
+    trades = []
+    equity_curve = [{"Date": df["DateParsed"].iloc[0], "Bankroll": bankroll}]
+
+    def get_hist(team):
+        if team not in team_stats:
+            team_stats[team] = {"h_gf": [], "h_ga": [], "a_gf": [], "a_ga": [], "h_sot": [], "a_sot": [], "games": 0}
+        return team_stats[team]
+
+    for _, row in df.iterrows():
+        ht, at = row["HomeTeam"], row["AwayTeam"]
+        h_rec, a_rec = get_hist(ht), get_hist(at)
+
+        if h_rec["games"] >= min_games and a_rec["games"] >= min_games and len(league_hg_hist) >= 20:
+            avg_hg = float(np.mean(league_hg_hist[-120:]))
+            avg_ag = float(np.mean(league_ag_hist[-120:]))
+
+            def smooth_mean(arr, prior, k=3.0):
+                recent = arr[-8:]
+                return (sum(recent) + k * prior) / (len(recent) + k)
+
+            h_att = smooth_mean(h_rec["h_gf"], avg_hg) / max(avg_hg, 0.5)
+            h_def = smooth_mean(h_rec["h_ga"], avg_ag) / max(avg_ag, 0.5)
+            a_att = smooth_mean(a_rec["a_gf"], avg_ag) / max(avg_ag, 0.5)
+            a_def = smooth_mean(a_rec["a_ga"], avg_hg) / max(avg_hg, 0.5)
+
+            if len(h_rec["h_sot"]) >= 3 and len(a_rec["a_sot"]) >= 3:
+                h_xg_proxy = float(np.mean(h_rec["h_sot"][-6:])) * 0.32
+                a_xg_proxy = float(np.mean(a_rec["a_sot"][-6:])) * 0.30
+                lam_h = 0.70 * (h_att * a_def * avg_hg) + 0.30 * h_xg_proxy
+                lam_a = 0.70 * (a_att * h_def * avg_ag) + 0.30 * a_xg_proxy
+            else:
+                lam_h = h_att * a_def * avg_hg
+                lam_a = a_att * h_def * avg_ag
+
+            probs = dixon_coles_matrix(lam_h, lam_a)
+            candidates = []
+
+            if market == "1X2":
+                col_map = {
+                    "Market Max": ("MaxH", "MaxD", "MaxA"),
+                    "Bet365": ("B365H", "B365D", "B365A"),
+                    "Pinnacle Opening": ("PSH", "PSD", "PSA"),
+                }[odds_source]
+                open_cols = ("PSH", "PSD", "PSA")
+                close_cols = ("PSCH", "PSCD", "PSCA")
+                for idx, (side, res_code) in enumerate([("H", "H"), ("D", "D"), ("A", "A")]):
+                    c_odd = col_map[idx]
+                    if c_odd not in df.columns or pd.isna(row.get(c_odd)):
+                        continue
+                    odd = float(row[c_odd])
+                    if odd <= 1.05 or odd > max_odd:
+                        continue
+                    fair_p = probs[side]
+                    edge = (fair_p * odd) - 1.0
+                    steam_drop = 0.0
+                    if open_cols[idx] in df.columns and close_cols[idx] in df.columns:
+                        o_val, cl_val = row.get(open_cols[idx]), row.get(close_cols[idx])
+                        if pd.notna(o_val) and pd.notna(cl_val) and float(o_val) > 1.0:
+                            steam_drop = (float(o_val) - float(cl_val)) / float(o_val)
+                    won = (row["FTR"] == res_code)
+                    candidates.append((side, odd, fair_p, edge, steam_drop, won))
+            else:
+                col_map = {
+                    "Market Max": ("Max>2.5", "Max<2.5"),
+                    "Bet365": ("B365>2.5", "B365<2.5"),
+                    "Pinnacle Opening": ("P>2.5", "P<2.5"),
+                }[odds_source]
+                open_cols = ("P>2.5", "P<2.5")
+                close_cols = ("PC>2.5", "PC<2.5")
+                total_goals = int(row["FTHG"]) + int(row["FTAG"])
+                for idx, (side, is_over) in enumerate([("O25", True), ("U25", False)]):
+                    c_odd = col_map[idx]
+                    if c_odd not in df.columns or pd.isna(row.get(c_odd)):
+                        continue
+                    odd = float(row[c_odd])
+                    if odd <= 1.05 or odd > max_odd:
+                        continue
+                    fair_p = probs[side]
+                    edge = (fair_p * odd) - 1.0
+                    steam_drop = 0.0
+                    if open_cols[idx] in df.columns and close_cols[idx] in df.columns:
+                        o_val, cl_val = row.get(open_cols[idx]), row.get(close_cols[idx])
+                        if pd.notna(o_val) and pd.notna(cl_val) and float(o_val) > 1.0:
+                            steam_drop = (float(o_val) - float(cl_val)) / float(o_val)
+                    won = (total_goals > 2) if is_over else (total_goals <= 2)
+                    candidates.append((side, odd, fair_p, edge, steam_drop, won))
+
+            qualified = []
+            for cand in candidates:
+                side, odd, fair_p, edge, steam_drop, won = cand
+                if strategy_mode == "Quant Value (Poisson+DC)" and edge >= min_edge:
+                    qualified.append(cand)
+                elif strategy_mode == "Smart Money Steam (Dropping Odds)" and steam_drop >= min_steam_drop:
+                    qualified.append(cand)
+                elif strategy_mode == "Hybrid: Quant + Smart Money" and edge >= (min_edge * 0.5) and steam_drop >= min_steam_drop:
+                    qualified.append(cand)
+
+            if qualified and bankroll > 5:
+                qualified.sort(key=lambda x: x[3] + x[4], reverse=True)
+                side, odd, fair_p, edge, steam_drop, won = qualified[0]
+                if sizing_mode == "Quarter Kelly":
+                    eff_p = max(fair_p, (1.0 / odd) + 0.02) if strategy_mode == "Smart Money Steam (Dropping Odds)" else fair_p
+                    kelly_f = max(0.0, ((eff_p * odd) - 1.0) / (odd - 1.0))
+                    stake = max(bankroll * min(0.05, kelly_f * 0.25), bankroll * 0.005)
+                else:
+                    stake = bankroll * flat_stake_pct
+
+                pnl = stake * (odd - 1.0) if won else -stake
+                bankroll += pnl
+                peak = max(peak, bankroll)
+                max_dd = max(max_dd, (peak - bankroll) / peak if peak > 0 else 0.0)
+
+                trades.append(
+                    {
+                        "Date": row["DateParsed"].strftime("%Y-%m-%d"),
+                        "Match": f"{ht} vs {at}",
+                        "Score": f"{int(row['FTHG'])}-{int(row['FTAG'])}",
+                        "Pick": side,
+                        "Odd": round(odd, 2),
+                        "Fair Odd": round(1.0 / max(fair_p, 0.01), 2),
+                        "Edge %": round(edge * 100, 1),
+                        "Steam Drop %": round(steam_drop * 100, 1),
+                        "Stake €": round(stake, 2),
+                        "Result": "✅ WIN" if won else "❌ LOSS",
+                        "PnL €": round(pnl, 2),
+                        "Bankroll €": round(bankroll, 2),
+                    }
+                )
+                equity_curve.append({"Date": row["DateParsed"], "Bankroll": round(bankroll, 2)})
+
+        hg, ag = float(row["FTHG"]), float(row["FTAG"])
+        h_rec["h_gf"].append(hg); h_rec["h_ga"].append(ag); h_rec["games"] += 1
+        a_rec["a_gf"].append(ag); a_rec["a_ga"].append(hg); a_rec["games"] += 1
+        if "HST" in df.columns and pd.notna(row.get("HST")):
+            h_rec["h_sot"].append(float(row["HST"]))
+        if "AST" in df.columns and pd.notna(row.get("AST")):
+            a_rec["a_sot"].append(float(row["AST"]))
+        league_hg_hist.append(hg); league_ag_hist.append(ag)
+
+    return pd.DataFrame(trades), pd.DataFrame(equity_curve), max_dd
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def cached_standings(slugs_tuple):
-    return fetch_multiple_standings(list(slugs_tuple))
-
-
-@st.cache_data(ttl=30, show_spinner=False)
-def cached_match_summary(league_slug, event_id):
-    return fetch_espn_match_summary(league_slug, event_id)
-
-
-@st.cache_data(ttl=3600, show_spinner=False)
-def cached_fd_csv(season_code, league_code):
-    return load_fd_csv(season_code, league_code)
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def cached_google_news(query, lang):
-    return fetch_google_news(query, lang=lang)
-
-
-def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", suggested_stake=10.0):
-    legs = ticket_dict.get("legs", [])
-    tot_odd = ticket_dict.get("total_odd", 0.0)
-    if not legs:
-        st.info(f"Δεν βρέθηκαν αρκετοί διαθέσιμοι αγώνες σήμερα για το **{title}**. Δοκίμασε να επιλέξεις περισσότερες λίγκες από το αριστερό μενού ή άλλη ημερομηνία.")
-        return
-
-    pot_return = suggested_stake * tot_odd
-    st.markdown(
-        f"""
-        <div class="{css_class}">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                <div>
-                    <span style="font-size:1.25rem; font-weight:800; color:#FFFFFF;">{title}</span><br>
-                    <span style="font-size:0.86rem; color:#9CB0C9;">{subtitle}</span>
-                </div>
-                <div style="text-align:right;">
-                    <span class="odd-pill">Συνολική Απόδοση: {tot_odd:.2f}</span><br>
-                    <small style="color:#8EA4C0;">Με €{suggested_stake:.0f} → Επιστροφή <b>€{pot_return:.2f}</b></small>
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    for idx, leg in enumerate(legs, start=1):
-        edge_color = "#00F5A0" if leg["edge_pct"] >= 0 else "#FBBF24"
-        st.markdown(
-            f"""
-            <div class="leg-row">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap;">
-                    <span><b>#{idx} • {leg['match']}</b> <small style="color:#8EA4C0;">({leg['league']} • {leg['kickoff']})</small></span>
-                    <span>
-                        <b style="color:#00D9F5;">{leg['pick_label']}</b> &nbsp;
-                        <span class="odd-pill">@ {leg['odd']:.2f}</span>
-                        <small style="color:#8EA4C0;">({leg['odds_type']})</small>
-                    </span>
-                </div>
-                <div style="margin-top:6px; font-size:0.84rem; color:#C4D4E4;">
-                    📊 Πιθανότητα Μοντέλου: <b>{leg['prob_pct']}%</b> | Fair Odd: <b>{leg['fair_odd']}</b> |
-                    Edge: <b style="color:{edge_color};">{leg['edge_pct']:+.1f}%</b> |
-                    Confidence: <b>{leg['conf_score']}/100</b> |
-                    Πιθανό Σκορ: <b>{leg['likely_score']}</b>
-                </div>
-                <div style="margin-top:6px; font-size:0.86rem; color:#DCE7F2; line-height:1.45;">
-                    💡 <b>ΓΙΑΤΙ:</b> {leg['reason']}
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    st.write("")
+def scan_historical_surebets(df):
+    arbs = []
+    if all(c in df.columns for c in ["MaxH", "MaxD", "MaxA"]):
+        for _, r in df.iterrows():
+            oh, od, oa = r["MaxH"], r["MaxD"], r["MaxA"]
+            if pd.notna(oh) and pd.notna(od) and pd.notna(oa) and min(oh, od, oa) > 1.0:
+                inv_sum = (1.0 / oh) + (1.0 / od) + (1.0 / oa)
+                if inv_sum < 1.0:
+                    arbs.append({
+                        "Date": r["DateParsed"].strftime("%Y-%m-%d"),
+                        "Match": f"{r['HomeTeam']} vs {r['AwayTeam']}",
+                        "Market": "1X2",
+                        "Max Odds": f"{oh:.2f} / {od:.2f} / {oa:.2f}",
+                        "Margin %": round(inv_sum * 100, 2),
+                        "Guaranteed Profit %": round(((1.0 / inv_sum) - 1.0) * 100.0, 2),
+                    })
+    if all(c in df.columns for c in ["Max>2.5", "Max<2.5"]):
+        for _, r in df.iterrows():
+            oo, ou = r["Max>2.5"], r["Max<2.5"]
+            if pd.notna(oo) and pd.notna(ou) and min(oo, ou) > 1.0:
+                inv_sum = (1.0 / oo) + (1.0 / ou)
+                if inv_sum < 1.0:
+                    arbs.append({
+                        "Date": r["DateParsed"].strftime("%Y-%m-%d"),
+                        "Match": f"{r['HomeTeam']} vs {r['AwayTeam']}",
+                        "Market": "Over/Under 2.5",
+                        "Max Odds": f"O:{oo:.2f} / U:{ou:.2f}",
+                        "Margin %": round(inv_sum * 100, 2),
+                        "Guaranteed Profit %": round(((1.0 / inv_sum) - 1.0) * 100.0, 2),
+                    })
+    return pd.DataFrame(arbs)
 
 
 def analyze_odds_events(events, stake_total=100.0):
@@ -1181,16 +1209,11 @@ def analyze_odds_events(events, stake_total=100.0):
                         f"{lbl}: <b>{pr:.2f}</b> ({bm_name}) → Βάλε <b>€{(stake_total / pr) / inv_sum:.2f}</b>"
                         for lbl, (bm_name, pr) in best.items()
                     ]
-                    surebets.append(
-                        {
-                            "Match": match_title,
-                            "Kickoff (UTC)": commence,
-                            "Market": grp_name,
-                            "Profit %": round(profit_pct, 2),
-                            "Guaranteed €": round(guaranteed_eur, 2),
-                            "Execution Plan": " | ".join(legs),
-                        }
-                    )
+                    surebets.append({
+                        "Match": match_title, "Kickoff (UTC)": commence, "Market": grp_name,
+                        "Profit %": round(profit_pct, 2), "Guaranteed €": round(guaranteed_eur, 2),
+                        "Execution Plan": " | ".join(legs),
+                    })
 
             if len(pinnacle_prices) >= 2:
                 pin_groups = [pinnacle_prices] if mkt_key == "h2h" else []
@@ -1212,19 +1235,12 @@ def analyze_odds_events(events, stake_total=100.0):
                                 continue
                             ev_pct = ((true_prob * soft_odd) - 1.0) * 100.0
                             if ev_pct >= 2.0:
-                                ev_spots.append(
-                                    {
-                                        "Match": match_title,
-                                        "Kickoff (UTC)": commence,
-                                        "Market": mkt_key.upper(),
-                                        "Selection": lbl,
-                                        "Soft Book": bm_title,
-                                        "Soft Odd": round(soft_odd, 2),
-                                        "Pinnacle Odd": round(pin_odd, 2),
-                                        "Fair Odd": round(fair_odd, 2),
-                                        "+EV %": round(ev_pct, 2),
-                                    }
-                                )
+                                ev_spots.append({
+                                    "Match": match_title, "Kickoff (UTC)": commence, "Market": mkt_key.upper(),
+                                    "Selection": lbl, "Soft Book": bm_title, "Soft Odd": round(soft_odd, 2),
+                                    "Pinnacle Odd": round(pin_odd, 2), "Fair Odd": round(fair_odd, 2),
+                                    "+EV %": round(ev_pct, 2),
+                                })
 
             for lbl, lst in outcome_books.items():
                 avg_odd = float(np.mean([x[1] for x in lst]))
@@ -1235,17 +1251,12 @@ def analyze_odds_events(events, stake_total=100.0):
                     first_odd = st.session_state["odds_snapshots"][snap_key]["first_odd"]
                     drop_pct = ((first_odd - avg_odd) / first_odd) * 100.0
                     if abs(drop_pct) >= 3.0:
-                        steam_alerts.append(
-                            {
-                                "Match": match_title,
-                                "Market": mkt_key.upper(),
-                                "Selection": lbl,
-                                "First Seen": round(first_odd, 2),
-                                "Current Avg": round(avg_odd, 2),
-                                "Drop %": round(drop_pct, 2),
-                                "Signal": "🔥 SHARP STEAM (DROP)" if drop_pct > 0 else "❄️ DRIFTING UP",
-                            }
-                        )
+                        steam_alerts.append({
+                            "Match": match_title, "Market": mkt_key.upper(), "Selection": lbl,
+                            "First Seen": round(first_odd, 2), "Current Avg": round(avg_odd, 2),
+                            "Drop %": round(drop_pct, 2),
+                            "Signal": "🔥 SHARP STEAM (DROP)" if drop_pct > 0 else "❄️ DRIFTING UP",
+                        })
 
     return (
         pd.DataFrame(surebets).sort_values("Profit %", ascending=False) if surebets else pd.DataFrame(),
@@ -1255,11 +1266,178 @@ def analyze_odds_events(events, stake_total=100.0):
 
 
 # ==============================================================================
+# CACHED WRAPPERS & UI RENDERERS
+# ==============================================================================
+@st.cache_data(ttl=45, show_spinner=False)
+def cached_espn_matches(selected_labels_tuple, date_str):
+    return fetch_all_espn_matches(list(selected_labels_tuple), date_str=date_str)
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def cached_standings(slugs_tuple):
+    return fetch_multiple_standings(list(slugs_tuple))
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def cached_match_summary(league_slug, event_id):
+    return fetch_espn_match_summary(league_slug, event_id)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_fd_csv(season_code, league_code):
+    return load_fd_csv(season_code, league_code)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_google_news(query, lang):
+    return fetch_google_news(query, lang=lang)
+
+
+def render_match_inspector_panel(rep, prefix="insp"):
+    """Structured Inspector AI Brain view with probability/edge bars, odds table, and news."""
+    m = rep["match"]
+    probs = rep["probs"]
+    insp = rep["inspector"]
+    best = rep["best_pick"]
+    h_st, a_st = rep["h_st"], rep["a_st"]
+
+    st.markdown(
+        f"""
+        <div class="inspector-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                <div>
+                    <span style="color:#00D9F5; font-size:0.82rem; font-weight:700;">🧠 INSPECTOR AI BRAIN • {m['league_label']}</span><br>
+                    <span style="font-size:1.3rem; font-weight:800; color:#FFFFFF;">{m['home_name']} vs {m['away_name']}</span>
+                </div>
+                <div style="text-align:right;">
+                    <span class="pre-badge">{m['detail']}</span> &nbsp;
+                    <span class="fair-pill">Πιθανό Σκορ: {probs['likely_score']}</span> &nbsp;
+                    <span class="odd-pill">xG: {probs['lam_h']:.2f} - {probs['lam_a']:.2f}</span>
+                </div>
+            </div>
+            <hr style="border-color:#1D354C; margin:12px 0;">
+            <div style="font-size:0.9rem; color:#E2EFFA; line-height:1.55;">
+                <b>🎯 Συμπέρασμα Inspector:</b> {md_bold_to_html(insp.get('verdict', ''))}<br>
+                <b>⚔️ Τακτική & Στατιστικά:</b> {insp.get('tactical', '')}<br>
+                <b>📰 Ειδήσεις & Παράγοντες:</b> {insp.get('news_audit', '')}<br>
+                <b>⚠️ Έλεγχος Παγίδας / Ίντριγκας:</b> {insp.get('trap_note', '')}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Bars row: 1X2 Probabilities + Trap Risk
+    bcol1, bcol2, bcol3, bcol4 = st.columns(4)
+    with bcol1:
+        render_bar(f"1 ({m['home_name'][:14]})", probs["H"] * 100, "bar-fill-green")
+    with bcol2:
+        render_bar("X (Ισοπαλία)", probs["D"] * 100, "bar-fill-amber")
+    with bcol3:
+        render_bar(f"2 ({m['away_name'][:14]})", probs["A"] * 100, "bar-fill-cyan")
+    with bcol4:
+        render_bar("Trap / Volatility Index", insp.get("trap_score", 25), "bar-fill-red", f"{insp.get('trap_score', 25)}/100")
+
+    # All Markets & Odds Matrix
+    if rep["markets"]:
+        st.markdown("##### 📋 Πλήρης Πίνακας Αποδόσεων, Fair Odd, Πιθανότητας & Edge")
+        df_mk = pd.DataFrame(
+            [
+                {
+                    "Αγορά": mk["pick_label"],
+                    "Απόδοση": mk["odd"],
+                    "Τύπος": mk["odds_type"],
+                    "Fair Odd": mk["fair_odd"],
+                    "Πιθανότητα %": mk["prob_pct"],
+                    "Edge %": mk["edge_pct"],
+                    "Confidence": mk["conf_score"],
+                }
+                for mk in rep["markets"]
+            ]
+        )
+        st.dataframe(df_mk, use_container_width=True, hide_index=True)
+
+    # Standings comparison if available
+    if h_st or a_st:
+        st.markdown("##### 📊 Σύγκριση Βαθμολογίας & Γκολ Σεζόν")
+        sc1, sc2 = st.columns(2)
+        if h_st:
+            sc1.info(f"**{m['home_name']}:** Θέση `#{h_st['rank']}/{h_st['total_teams']}` | Πόντοι `{h_st['pts']}` (`{h_st['ppg']:.2f}` PPG) | Γκολ `{h_st['gf_pg']:.2f}` υπέρ / `{h_st['ga_pg']:.2f}` κατά | Φόρμα `{m.get('home_form') or '-'}`")
+        if a_st:
+            sc2.info(f"**{m['away_name']}:** Θέση `#{a_st['rank']}/{a_st['total_teams']}` | Πόντοι `{a_st['pts']}` (`{a_st['ppg']:.2f}` PPG) | Γκολ `{a_st['gf_pg']:.2f}` υπέρ / `{a_st['ga_pg']:.2f}` κατά | Φόρμα `{m.get('away_form') or '-'}`")
+
+
+def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", suggested_stake=20.0):
+    legs = ticket_dict.get("legs", [])
+    tot_odd = ticket_dict.get("total_odd", 0.0)
+    if not legs:
+        st.info(f"Δεν βρέθηκαν αρκετοί διαθέσιμοι αγώνες σήμερα για το **{title}**. Δοκίμασε να επιλέξεις περισσότερες λίγκες από το αριστερό μενού ή άλλη ημερομηνία.")
+        return
+
+    pot_return = suggested_stake * tot_odd
+    st.markdown(
+        f"""
+        <div class="{css_class}">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                <div>
+                    <span style="font-size:1.22rem; font-weight:800; color:#FFFFFF;">{title}</span><br>
+                    <span style="font-size:0.85rem; color:#A5B8D0;">{subtitle}</span>
+                </div>
+                <div style="text-align:right;">
+                    <span class="odd-pill">Συνολική Απόδοση: {tot_odd:.2f}</span><br>
+                    <small style="color:#9CB0C9;">Με €{suggested_stake:.0f} → Επιστροφή <b>€{pot_return:.2f}</b></small>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    for idx, leg in enumerate(legs, start=1):
+        edge_color = "#00F5A0" if leg["edge_pct"] >= 0 else "#FBBF24"
+        bar_cls = "bar-fill-green" if leg["edge_pct"] >= 0 else "bar-fill-amber"
+        clean_reason = md_bold_to_html(leg["reason"])
+
+        st.markdown(
+            f"""
+            <div class="leg-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <span><b>#{idx} • {leg['match']}</b> <small style="color:#8EA4C0;">({leg['league']} • {leg['kickoff']})</small></span>
+                    <span>
+                        <b style="color:#00D9F5; font-size:1rem;">{leg['pick_label']}</b> &nbsp;
+                        <span class="odd-pill">@ {leg['odd']:.2f}</span>
+                        <span class="fair-pill">Fair {leg['fair_odd']}</span>
+                        <small style="color:#8EA4C0;">({leg['odds_type']})</small>
+                    </span>
+                </div>
+                <div style="margin-top:8px; font-size:0.84rem; color:#C4D4E4;">
+                    Πιθανότητα: <b>{leg['prob_pct']}%</b> |
+                    Edge: <b style="color:{edge_color};">{leg['edge_pct']:+.1f}%</b> |
+                    Confidence: <b>{leg['conf_score']}/100</b> |
+                    Πιθανό Σκορ: <b>{leg['likely_score']}</b>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        c_b1, c_b2 = st.columns(2)
+        with c_b1:
+            render_bar("Confidence Score", leg["conf_score"], "bar-fill-cyan", f"{leg['conf_score']}/100")
+        with c_b2:
+            render_bar("Model Win Prob", leg["prob_pct"], bar_cls, f"{leg['prob_pct']}%")
+
+        st.markdown(
+            f'<div style="background:#0C1626; border-left:3px solid #00F5A0; padding:8px 12px; border-radius:6px; margin-bottom:12px; font-size:0.86rem; color:#DCE7F2;">💡 <b>ΓΙΑΤΙ:</b> {clean_reason}</div>',
+            unsafe_allow_html=True,
+        )
+
+
+# ==============================================================================
 # SIDEBAR CONTROLS
 # ==============================================================================
 with st.sidebar:
-    st.markdown("## ⚡ QUANT PITCH v2.0")
-    st.caption("Daily Parlays • Live Momentum • Surebets • Point-in-Time Backtest")
+    st.markdown("## ⚡ QUANT PITCH v3.0")
+    st.caption("Inspector AI Brain • Daily Parlays • Search • Live • Surebets • Backtest")
     st.divider()
 
     st.markdown("### 📅 Ημερομηνία & Λίγκες")
@@ -1295,7 +1473,7 @@ with st.sidebar:
     )
 
     st.divider()
-    st.info("💡 **100% Free Core:** Προτάσεις Ημέρας, Παρολί (Φωτιά & Τζόκερ), Live Scores/Stats, Ειδήσεις & Backtester δουλεύουν αμέσως χωρίς κανένα κλειδί!")
+    st.info("💡 **100% Free Core:** Προτάσεις, Παρολί (Φωτιά & Τζόκερ), Αναζήτηση Ομάδας/Αγώνα, Live Stats, Ειδήσεις & Backtester τρέχουν άμεσα χωρίς κλειδί.")
 
 # ==============================================================================
 # MAIN HEADER & TABS
@@ -1303,17 +1481,18 @@ with st.sidebar:
 st.markdown(
     """
 <div class="terminal-header">
-    <p class="terminal-title">⚡ QUANT PITCH v2.0 // SPORTS INTELLIGENCE & PARLAY TERMINAL</p>
-    <p class="terminal-sub">Προτάσεις Ημέρας • Δυάδες & Τριάδες • 🔥 Δελτίο Φωτιά • 🃏 Τζόκερ • 🔴 Live Pressure Radar • 💰 Surebets & Smart Money • 📊 Point-in-Time Backtest</p>
+    <p class="terminal-title">⚡ QUANT PITCH v3.0 // INSPECTOR AI BRAIN & SPORTS TERMINAL</p>
+    <p class="terminal-sub">🔥 Δελτίο Φωτιά • 🃏 Τζόκερ • ✌️ Δυάδες & 🤟 Τριάδες • 🔎 Αναζήτηση Ομάδας & Αγώνα • 🔴 Live Radar • 💰 Surebets & Smart Money • 📊 Point-in-Time Backtest</p>
 </div>
 """,
     unsafe_allow_html=True,
 )
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
     [
-        "🏆 Προτάσεις & Παρολί Ημέρας",
-        "🔴 Live Radar & Stats (Free)",
+        "🏆 Προτάσεις & Παρολί",
+        "🔎 Αναζήτηση Ομάδας & Αγώνα",
+        "🔴 Live Radar & Stats",
         "💰 Surebets & Smart Money",
         "📊 Point-in-Time Backtest",
         "📰 Ειδήσεις & Παράγοντες",
@@ -1322,68 +1501,67 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs(
 
 date_str = global_date.strftime("%Y%m%d")
 
+# Load daily matches + standings once per date/league selection
+with st.spinner("Φόρτωση προγράμματος & στατιστικών..."):
+    day_matches = cached_espn_matches(tuple(selected_espn_leagues), date_str)
+    slugs = tuple(set(m["league_slug"] for m in day_matches)) if day_matches else ()
+    standings_map = cached_standings(slugs) if slugs else {}
+
 # ==============================================================================
 # TAB 1: DAILY PICKS & PARLAYS
 # ==============================================================================
 with tab1:
     st.subheader(f"🏆 Κουπόνι & Αυτόματα Δελτία Ημέρας ({global_date.strftime('%d/%m/%Y')})")
     st.caption(
-        "Συνδυάζει **Βαθμολογίες & Γκολ Σεζόν (ESPN)** + **Μοντέλο Dixon-Coles Poisson** + **Πρόσφατη Φόρμα** + **Live Σκανάρισμα Ειδήσεων/Απουσιών (Google News RSS)** και χτίζει αυτόματα μεμονωμένα, δυάδες, τριάδες, Δελτίο Φωτιά και Τζόκερ με πλήρη εξήγηση **ΓΙΑΤΙ**."
+        "Συνδυάζει **Βαθμολογίες & Γκολ Σεζόν** + **Μοντέλο Dixon-Coles Poisson** + **Πρόσφατη Φόρμα** + **Live Σκανάρισμα Ειδήσεων/Απουσιών** και βγάζει μεμονωμένα, δυάδες, τριάδες, Δελτίο Φωτιά και Τζόκερ με πλήρη επεξήγηση **ΓΙΑΤΙ**."
     )
 
     ctl1, ctl2, ctl3 = st.columns([2, 1, 1])
-    scan_news_toggle = ctl1.checkbox("📰 Συμπερίληψη Live Σκαναρίσματος Ειδήσεων & Απουσιών (προτείνεται)", value=True)
+    scan_news_toggle = ctl1.checkbox("📰 Συμπερίληψη Live Σκαναρίσματος Ειδήσεων & Απουσιών", value=True)
     max_news_cnt = ctl2.slider("Μέγιστα Ματς για News Scan", 4, 25, 12)
-    gen_btn = ctl3.button("⚡ Φτιάξε Προτάσεις & Δελτία Ημέρας", type="primary", use_container_width=True)
+    gen_btn = ctl3.button("⚡ Υπολόγισε Δελτία Ημέρας", type="primary", use_container_width=True)
 
-    if gen_btn or "daily_tickets_cache" not in st.session_state or st.session_state.get("daily_date_key") != date_str:
-        with st.spinner("Τραβάω αγώνες ημέρας, βαθμολογίες, φόρμα & τελευταίες ειδήσεις ομάδων..."):
-            day_matches = cached_espn_matches(tuple(selected_espn_leagues), date_str)
-            if day_matches:
-                slugs = tuple(set(m["league_slug"] for m in day_matches))
-                standings_map = cached_standings(slugs)
-                analyzed = analyze_daily_slate(
-                    day_matches, standings_map, scan_news=scan_news_toggle, max_news_matches=max_news_cnt
-                )
-                tickets = build_daily_tickets(analyzed)
-                st.session_state["daily_tickets_cache"] = tickets
-                st.session_state["daily_matches_count"] = len(day_matches)
-                st.session_state["daily_date_key"] = date_str
-            else:
-                st.session_state["daily_tickets_cache"] = {}
-                st.session_state["daily_matches_count"] = 0
-                st.session_state["daily_date_key"] = date_str
+    cache_key = f"{date_str}|{','.join(sorted(selected_espn_leagues))}|{scan_news_toggle}|{max_news_cnt}"
+    if gen_btn or st.session_state.get("daily_cache_key") != cache_key:
+        with st.spinner("Αναλύω αγώνες, βαθμολογίες, φόρμα & ειδήσεις..."):
+            analyzed, match_reports = analyze_daily_slate(
+                day_matches, standings_map, scan_news=scan_news_toggle, max_news_matches=max_news_cnt
+            )
+            tickets = build_daily_tickets(analyzed)
+            st.session_state["daily_tickets"] = tickets
+            st.session_state["daily_match_reports"] = match_reports
+            st.session_state["daily_cache_key"] = cache_key
 
-    tickets = st.session_state.get("daily_tickets_cache", {})
-    m_cnt = st.session_state.get("daily_matches_count", 0)
+    tickets = st.session_state.get("daily_tickets", {})
+    match_reports = st.session_state.get("daily_match_reports", [])
 
     if not tickets or not tickets.get("singles"):
         st.warning(
             f"Δεν βρέθηκαν αγώνες στις επιλεγμένες λίγκες για τις **{global_date.strftime('%d/%m/%Y')}**. "
-            "Διάλεξε άλλη ημερομηνία (π.χ. Σαββατοκύριακο ή Τρίτη/Τετάρτη/Πέμπτη Ευρώπης) ή πρόσθεσε περισσότερα πρωταθλήματα από το αριστερό sidebar."
+            "Διάλεξε άλλη ημερομηνία ή πρόσθεσε περισσότερα πρωταθλήματα από το αριστερό sidebar."
         )
     else:
         k1, k2, k3, k4 = st.columns(4)
-        k1.metric("Αγώνες που Αναλύθηκαν", m_cnt)
+        k1.metric("Αγώνες που Αναλύθηκαν", len(match_reports))
         k2.metric("🔥 Απόδοση Δελτίου Φωτιά", f"{tickets['fire_ticket']['total_odd']:.2f}")
         k3.metric("🃏 Απόδοση Δελτίου Τζόκερ", f"{tickets['joker_ticket']['total_odd']:.2f}")
         k4.metric("✌️ Δυάδα Ασφαλείας", f"{tickets['safe_double']['total_odd']:.2f}")
 
         sub_t1, sub_t2, sub_t3, sub_t4, sub_t5 = st.tabs(
-            ["🔥 Δελτίο Φωτιά", "🃏 Δελτίο Τζόκερ", "✌️ Δυάδες Ημέρας", "🤟 Τριάδες Ημέρας", "🎯 Μεμονωμένα Ματς (Όλα)"]
+            ["🔥 Δελτίο Φωτιά", "🃏 Δελτίο Τζόκερ", "✌️ Δυάδες Ημέρας", "🤟 Τριάδες Ημέρας", "🎯 Μεμονωμένα Ματς"]
         )
 
         with sub_t1:
             render_ticket_card(
                 "🔥 ΤΟ ΔΕΛΤΙΟ «ΦΩΤΙΑ» ΤΗΣ ΗΜΕΡΑΣ",
-                "Τα 3–4 κορυφαία σημεία με δυνατές αποδόσεις (1.75–3.25), ισχυρό μαθηματικό Edge, φόρμα & στήριξη από τις ειδήσεις/παράγοντες.",
+                "Τα 3–4 κορυφαία σημεία με δυνατές αποδόσεις (1.75–3.25), θετικό/ισχυρό Edge, φόρμα & στήριξη από τις ειδήσεις.",
                 tickets["fire_ticket"], css_class="fire-box", suggested_stake=daily_unit,
             )
 
         with sub_t2:
             render_ticket_card(
                 "🃏 ΤΟ ΔΕΛΤΙΟ «ΤΖΟΚΕΡ» (HIGH-ODDS BOMBA)",
-                "Value εκπλήξεις & υψηλές αποδόσεις (2.45+) όπου το μοντέλο ή τα red flags των φαβορί δείχνουν υποτιμημένο σημείο. Παίζεται με χαμηλό fun stake (25% μονάδας).",
+                "Επιλογές υψηλών αποδόσεων (2.45+) με value προφίλ ή σήματα από απουσίες/παράγοντες. Χαμηλό fun stake (25% μονάδας).",
                 tickets["joker_ticket"], css_class="joker-box", suggested_stake=max(5.0, round(daily_unit * 0.25, 0)),
             )
 
@@ -1392,14 +1570,14 @@ with tab1:
             with c_d1:
                 render_ticket_card(
                     "✌️ ΔΥΑΔΑ ΑΣΦΑΛΕΙΑΣ (CORE DOUBLE)",
-                    "Τα 2 πιο σταθερά σημεία της ημέρας με υψηλή πιθανότητα επιβεβαίωσης.",
-                    tickets["safe_double"], css_class="ticket-box", suggested_stake=daily_unit * 1.5,
+                    "Τα 2 πιο σταθερά σημεία με υψηλή πιθανότητα επιβεβαίωσης.",
+                    tickets["safe_double"], css_class="panel-card", suggested_stake=daily_unit * 1.5,
                 )
             with c_d2:
                 render_ticket_card(
                     "💎 ΔΥΑΔΑ ΑΞΙΑΣ (VALUE DOUBLE)",
-                    "2 δυνατές επιλογές με υψηλότερο +EV και εξαιρετική συνδυαστική απόδοση.",
-                    tickets["value_double"], css_class="ticket-box", suggested_stake=daily_unit,
+                    "2 επιλογές με υψηλότερο Edge και δυνατή συνδυαστική απόδοση.",
+                    tickets["value_double"], css_class="panel-card", suggested_stake=daily_unit,
                 )
 
         with sub_t4:
@@ -1407,18 +1585,18 @@ with tab1:
             with c_tr1:
                 render_ticket_card(
                     "🤟 ΤΡΙΑΔΑ ΗΜΕΡΑΣ (BALANCED TREBLE)",
-                    "3 διαφορετικοί αγώνες με κορυφαίο συνδυασμό πιθανότητας, φόρμας & στατιστικής αξίας.",
-                    tickets["balanced_treble"], css_class="ticket-box", suggested_stake=daily_unit,
+                    "3 διαφορετικοί αγώνες με ισορροπία πιθανότητας, φόρμας & απόδοσης.",
+                    tickets["balanced_treble"], css_class="panel-card", suggested_stake=daily_unit,
                 )
             with c_tr2:
                 render_ticket_card(
                     "⚽ ΤΡΙΑΔΑ ΓΚΟΛ (OVER / UNDER / BTTS)",
-                    "3 αγώνες επιλεγμένοι καθαρά βάσει Expected Goals (xG) και επιθετικής/αμυντικής συμπεριφοράς.",
-                    tickets["goals_treble"], css_class="ticket-box", suggested_stake=daily_unit,
+                    "3 αγώνες βάσει Expected Goals (xG) & επιθετικής/αμυντικής δυναμικής.",
+                    tickets["goals_treble"], css_class="panel-card", suggested_stake=daily_unit,
                 )
 
         with sub_t5:
-            st.markdown("### 🎯 Κορυφαία Μεμονωμένα Ματς Ημέρας (Best Singles)")
+            st.markdown("### 🎯 Μεμονωμένα Ματς Ημέρας (Όλες οι Αποδόσεις & Αιτιολόγηση)")
             singles = tickets["singles"]
             df_singles = pd.DataFrame(
                 [
@@ -1433,16 +1611,141 @@ with tab1:
             )
             st.dataframe(df_singles, use_container_width=True, hide_index=True)
 
-            st.markdown("#### 📖 Αναλυτική Αιτιολόγηση («ΓΙΑΤΙ») ανά Μεμονωμένο Ματς")
+            st.markdown("#### 📖 Αναλυτική Αιτιολόγηση («ΓΙΑΤΙ») ανά Αγώνα")
             for idx, s in enumerate(singles[:15], start=1):
-                with st.expander(f"#{idx} • {s['match']} → {s['pick_label']} @ {s['odd']:.2f} (Confidence {s['conf_score']}/100 | Edge {s['edge_pct']:+.1f}%)"):
+                with st.expander(f"#{idx} • {s['match']} → {s['pick_label']} @ {s['odd']:.2f} (Conf {s['conf_score']}/100 | Edge {s['edge_pct']:+.1f}%)"):
                     st.markdown(f"**Διοργάνωση:** {s['league']} | **Ώρα:** {s['kickoff']} | **Πιθανό Σκορ:** `{s['likely_score']}` | **xG Σύνολο:** `{s['exp_goals']}`")
-                    st.markdown(f"💡 **ΓΙΑΤΙ:** {s['reason']}")
+                    st.markdown(f"💡 **ΓΙΑΤΙ:** {md_bold_to_html(s['reason'])}", unsafe_allow_html=True)
+
 
 # ==============================================================================
-# TAB 2: LIVE RADAR & MATCH TRACKER
+# TAB 2: TEAM SEARCH & MATCH SEARCH WITH INSPECTOR AI BRAIN
 # ==============================================================================
 with tab2:
+    st.subheader("🔎 Αναζήτηση Ομάδας & Αναζήτηση Αγώνα — Inspector AI Brain")
+    st.caption("Διάλεξε ή πληκτρολόγησε οποιαδήποτε ομάδα ή αγώνα για πλήρη ανάλυση μοντέλου, πιθανοτήτων/αποδόσεων με μπάρες, ειδήσεων/παραγόντων και έλεγχο παγίδας.")
+
+    search_mode = st.radio(
+        "Τύπος Αναζήτησης:",
+        ["⚽ Αναζήτηση Αγώνα (Match Inspector)", "🛡️ Αναζήτηση Ομάδας (Team Deep Dive)"],
+        horizontal=True,
+    )
+
+    if search_mode == "⚽ Αναζήτηση Αγώνα (Match Inspector)":
+        if not day_matches:
+            st.info("Δεν υπάρχουν αγώνες για τη συγκεκριμένη ημερομηνία/λίγκες. Άλλαξε ημερομηνία ή λίγες από το sidebar.")
+        else:
+            match_labels = [
+                f"{m['home_name']} vs {m['away_name']} ({m['league_label']} • {m['detail']})"
+                for m in day_matches
+            ]
+            query_match = st.text_input("Φίλτρο αναζήτησης αγώνα (πληκτρολόγησε μέρος ονόματος ομάδας):", "")
+            filtered_indices = [
+                i for i, lbl in enumerate(match_labels)
+                if not query_match.strip() or query_match.strip().lower() in lbl.lower()
+            ]
+            if not filtered_indices:
+                st.warning("Δεν βρέθηκε αγώνας με αυτό το φίλτρο.")
+            else:
+                sel_idx = st.selectbox(
+                    "Επίλεξε Αγώνα:",
+                    options=filtered_indices,
+                    format_func=lambda i: match_labels[i],
+                )
+                chosen_m = day_matches[sel_idx]
+                with st.spinner("Τρέχω Inspector AI Brain & σκανάρω ειδήσεις..."):
+                    n_map = {
+                        chosen_m["home_name"]: quick_team_news_signal(chosen_m["home_name"], chosen_m["league_slug"]),
+                        chosen_m["away_name"]: quick_team_news_signal(chosen_m["away_name"], chosen_m["league_slug"]),
+                    }
+                    rep = analyze_single_match_deep(chosen_m, standings_map, news_cache=n_map)
+                render_match_inspector_panel(rep, prefix="match_search")
+
+    else:
+        # Team Search across all matches of the day + standings + live news
+        all_teams_today = []
+        for m in day_matches:
+            all_teams_today.append((m["home_name"], m["league_slug"], m["league_label"], m))
+            all_teams_today.append((m["away_name"], m["league_slug"], m["league_label"], m))
+
+        unique_team_names = sorted(list(dict.fromkeys([t[0] for t in all_teams_today])))
+        team_input = st.text_input("Αναζήτηση Ομάδας (π.χ. Arsenal, Olympiacos, Real Madrid, Coventry):", value=unique_team_names[0] if unique_team_names else "Arsenal")
+
+        # Match candidates from today's slate or standings
+        matching_today = [
+            item for item in all_teams_today
+            if team_input.strip().lower() in item[0].lower()
+        ] if team_input.strip() else []
+
+        target_team = matching_today[0][0] if matching_today else team_input.strip()
+        target_slug = matching_today[0][1] if matching_today else "eng.1"
+        target_league_lbl = matching_today[0][2] if matching_today else "🏴󠁧󠁢󠁥󠁮󠁧󠁿 Premier League"
+
+        if target_team:
+            with st.spinner(f"Αναλύω {target_team} (βαθμολογία, φόρμα, ειδήσεις & αγώνες)..."):
+                st_dict = standings_map.get(target_slug, {})
+                t_st = _lookup_standing(st_dict, "", target_team)
+                t_news = quick_team_news_signal(target_team, target_slug)
+                lang_code = "el" if target_slug == "gre.1" else "en"
+                articles = cached_google_news(f'"{target_team}" football OR match OR injury', lang_code)
+
+            st.markdown(
+                f"""
+                <div class="inspector-box">
+                    <span style="color:#00F5A0; font-size:0.82rem; font-weight:700;">🛡️ TEAM INSPECTOR DOSSIER</span><br>
+                    <span style="font-size:1.35rem; font-weight:800; color:#FFFFFF;">{target_team}</span>
+                    <span style="color:#8EA4C0; margin-left:10px;">({target_league_lbl})</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            if t_st:
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("Θέση Βαθμολογίας", f"#{t_st['rank']} / {t_st['total_teams']}")
+                c2.metric("Πόντοι (PPG)", f"{t_st['pts']} ({t_st['ppg']:.2f})")
+                c3.metric("Γκολ Υπέρ / Αγώνα", f"{t_st['gf_pg']:.2f}")
+                c4.metric("Γκολ Κατά / Αγώνα", f"{t_st['ga_pg']:.2f}")
+
+                render_bar("Επιθετικός Δείκτης (GF/Game vs 2.5)", (t_st["gf_pg"] / 2.5) * 100, "bar-fill-green", f"{t_st['gf_pg']:.2f} GF")
+                render_bar("Αμυντική Ευπάθεια (GA/Game vs 2.5)", (t_st["ga_pg"] / 2.5) * 100, "bar-fill-red", f"{t_st['ga_pg']:.2f} GA")
+
+            risk_val = min(100, t_news["neg_count"] * 25)
+            render_bar("News / Red-Flag Risk Score", risk_val, "bar-fill-amber", f"{risk_val}/100")
+
+            if matching_today:
+                st.markdown("#### 📅 Σημερινός Αγώνας Ομάδας στο Κουπόνι")
+                for _, _, _, m_obj in matching_today:
+                    rep = analyze_single_match_deep(
+                        m_obj,
+                        standings_map,
+                        news_cache={
+                            m_obj["home_name"]: quick_team_news_signal(m_obj["home_name"], m_obj["league_slug"]),
+                            m_obj["away_name"]: quick_team_news_signal(m_obj["away_name"], m_obj["league_slug"]),
+                        },
+                    )
+                    render_match_inspector_panel(rep, prefix="team_match")
+
+            if articles:
+                st.markdown("#### 📰 Πρόσφατα Ρεπορτάζ Ομάδας")
+                for a in articles[:6]:
+                    flag_html = f'<div class="danger-box">🚨 <b>RED FLAGS:</b> {", ".join(a["flags"])}</div>' if a["flags"] else ""
+                    st.markdown(
+                        f"""
+                        <div class="panel-card">
+                            <a href="{a['link']}" target="_blank" style="color:#00D9F5; font-weight:700; text-decoration:none;">{a['title']}</a><br>
+                            <small style="color:#6E85A3;">🕒 {a['pubDate']}</small>
+                            {flag_html}
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+
+# ==============================================================================
+# TAB 3: LIVE RADAR & MATCH TRACKER
+# ==============================================================================
+with tab3:
     c_top1, c_top2 = st.columns([2, 1])
     with c_top1:
         state_filter = st.selectbox("Φίλτρο Κατάστασης Live:", ["Όλα", "🔴 Μόνο LIVE", "🕒 Επερχόμενα", "✅ Ληγμένα"])
@@ -1453,9 +1756,7 @@ with tab2:
             st.cache_data.clear()
             st.rerun()
 
-    with st.spinner("Τραβάω live σκορ & στατιστικά από ESPN..."):
-        matches = cached_espn_matches(tuple(selected_espn_leagues), date_str)
-
+    matches = day_matches
     if state_filter == "🔴 Μόνο LIVE":
         matches = [m for m in matches if m["state"] == "in"]
     elif state_filter == "🕒 Επερχόμενα":
@@ -1484,7 +1785,7 @@ with tab2:
 
             st.markdown(
                 f"""
-                <div class="match-card">
+                <div class="panel-card">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                         <span style="color:#8EA4C0; font-size:0.85rem; font-weight:600;">{m['league_label']}{odds_txt}{ou_txt}</span>
                         {badge}
@@ -1499,14 +1800,16 @@ with tab2:
                 unsafe_allow_html=True,
             )
 
-            with st.expander(f"🔎 Deep Live Stats & Pressure Index: {m['home_name']} vs {m['away_name']}"):
+            with st.expander(f"🔎 Deep Live Stats & Pressure Bars: {m['home_name']} vs {m['away_name']}"):
                 summary = cached_match_summary(m["league_slug"], m["event_id"])
                 h_st, a_st = parse_espn_stats(summary)
                 if h_st and a_st:
                     h_press, a_press = calc_live_pressure(h_st), calc_live_pressure(a_st)
                     sc1, sc2 = st.columns(2)
-                    sc1.metric(f"🔥 Pressure Index — {m['home_name']}", f"{h_press:.0f} / 100")
-                    sc2.metric(f"🔥 Pressure Index — {m['away_name']}", f"{a_press:.0f} / 100")
+                    with sc1:
+                        render_bar(f"🔥 Pressure — {m['home_name']}", h_press, "bar-fill-green", f"{h_press:.0f}/100")
+                    with sc2:
+                        render_bar(f"🔥 Pressure — {m['away_name']}", a_press, "bar-fill-cyan", f"{a_press:.0f}/100")
 
                     stats_df = pd.DataFrame(
                         {
@@ -1538,10 +1841,11 @@ with tab2:
                 else:
                     st.info("Τα αναλυτικά live στατιστικά ενεργοποιούνται μόλις ξεκινήσει ο αγώνας (όπου υπάρχει ESPN live feed).")
 
+
 # ==============================================================================
-# TAB 3: SUREBETS, HEDGING & SMART MONEY
+# TAB 4: SUREBETS, HEDGING & SMART MONEY
 # ==============================================================================
-with tab3:
+with tab4:
     st.subheader("🎯 Live Surebets (Σίγουρο Κέρδος), Pinnacle Sharp vs Soft (+EV) & Dropping Odds")
     col_s1, col_s2 = st.columns([2, 1])
     with col_s1:
@@ -1642,10 +1946,11 @@ with tab3:
         else:
             st.warning(f"Με αυτές τις αποδόσεις το hedge βγάζει €{locked_profit:.2f}. Περίμενε να ανέβει η απόδοση του αντίθετου.")
 
+
 # ==============================================================================
-# TAB 4: POINT-IN-TIME BACKTESTER
+# TAB 5: POINT-IN-TIME BACKTESTER
 # ==============================================================================
-with tab4:
+with tab5:
     st.subheader("📊 Point-in-Time Quant Backtester (Με τα ΤΟΤΕ Δεδομένα & Πραγματικές Αποδόσεις)")
     st.caption("Κάθε πρόβλεψη στον αγώνα `t` υπολογίζεται **αυστηρά** από αγώνες πριν την ημερομηνία `t` (zero look-ahead bias) και συγκρίνεται με τις πραγματικές ιστορικές αποδόσεις της ημέρας.")
 
@@ -1721,10 +2026,11 @@ with tab4:
                 else:
                     st.info("Δεν καταγράφηκαν Surebets στις τελικές Market Max αποδόσεις αυτού του CSV.")
 
+
 # ==============================================================================
-# TAB 5: LATEST NEWS & EXOGENOUS RISK SCANNER
+# TAB 6: LATEST NEWS & EXOGENOUS RISK SCANNER
 # ==============================================================================
-with tab5:
+with tab6:
     st.subheader("📰 Ειδήσεις Τελευταίας Στιγμής, Απουσίες & Εξωαγωνιστικοί Παράγοντες")
     st.caption("Σκανάρει Google News RSS σε πραγματικό χρόνο για τραυματισμούς, αποστολές, αλλαγές προπονητών, απλήρωτους παίκτες, διοικητικές εντάσεις & ύποπτα ρεπορτάζ.")
 
@@ -1753,6 +2059,7 @@ with tab5:
             r1, r2 = st.columns(2)
             r1.metric("Άρθρα που Ελέγχθηκαν", len(articles))
             r2.metric("⚠️ Exogenous Risk / Red-Flag Score", f"{risk_score} / 100")
+            render_bar("Risk / Red-Flag Meter", risk_score, "bar-fill-red" if risk_score >= 50 else "bar-fill-amber", f"{risk_score}/100")
 
             for a in articles:
                 flag_html = (
@@ -1761,7 +2068,7 @@ with tab5:
                 )
                 st.markdown(
                     f"""
-                    <div class="match-card">
+                    <div class="panel-card">
                         <a href="{a['link']}" target="_blank" style="color:#00D9F5; font-size:1rem; font-weight:700; text-decoration:none;">{a['title']}</a><br>
                         <small style="color:#6E85A3;">🕒 {a['pubDate']}</small>
                         {flag_html}
