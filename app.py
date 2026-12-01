@@ -4,6 +4,7 @@ import numpy as np
 import requests
 import urllib.parse
 import re
+import math
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -756,6 +757,97 @@ def fetch_odds_api(api_key, sport_key, markets="h2h,totals", regions="eu,uk"):
         return None, str(e), "?"
 
 
+
+def haversine_km(lat1, lon1, lat2, lon2):
+    r_earth = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * (math.sin(dl / 2.0) ** 2)
+    return 2.0 * r_earth * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
+def resolve_coords(name_or_slug):
+    low = str(name_or_slug or "").lower()
+    for k, val in VENUE_COORDS.items():
+        if k in low:
+            return val[0], val[1], val[2]
+    if low in LEAGUE_DEFAULT_COORDS:
+        v = LEAGUE_DEFAULT_COORDS[low]
+        return v[0], v[1], v[2]
+    return 48.857, 2.352, "Ευρώπη"
+
+
+def fetch_espn_team_schedule_context(team_id, league_slug, limit=6):
+    if not team_id:
+        return [], 5, False, "Δεν υπάρχουν πρόσφατα στοιχεία"
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league_slug}/teams/{team_id}/schedule"
+    try:
+        r = requests.get(url, timeout=8)
+        if r.status_code != 200:
+            return [], 5, False, "Δεν υπάρχουν πρόσφατα στοιχεία"
+        data = r.json()
+        events = data.get("events", [])
+        finished = []
+        for ev in events:
+            comp = ev.get("competitions", [{}])[0]
+            st = comp.get("status", {}).get("type", {})
+            if st.get("state") != "post":
+                continue
+            competitors = comp.get("competitors", [])
+            home = next((c for c in competitors if c.get("homeAway") == "home"), None)
+            away = next((c for c in competitors if c.get("homeAway") == "away"), None)
+            if not home or not away:
+                continue
+            h_name = home.get("team", {}).get("displayName", "Home")
+            a_name = away.get("team", {}).get("displayName", "Away")
+            h_sc = str(home.get("score", {}).get("displayValue", home.get("score", "0")))
+            a_sc = str(away.get("score", {}).get("displayValue", away.get("score", "0")))
+            dt_str = ev.get("date", "")[:10]
+            finished.append({
+                "date": dt_str,
+                "home": h_name,
+                "away": a_name,
+                "score": f"{h_sc} - {a_sc}",
+                "match_str": f"{h_name} {h_sc}-{a_sc} {a_name}",
+            })
+        finished.sort(key=lambda x: x["date"], reverse=True)
+
+        rest_days = 5
+        had_midweek = False
+        last_perf = "Άγνωστο"
+
+        if finished:
+            last_g = finished[0]
+            last_perf = f"{last_g['match_str']} ({last_g['date']})"
+            try:
+                d0 = datetime.strptime(last_g["date"], "%Y-%m-%d")
+                rest_days = max(1, min(21, (datetime.now() - d0).days))
+                if rest_days <= 4:
+                    had_midweek = True
+                if len(finished) >= 2 and finished[1]["date"]:
+                    d1 = datetime.strptime(finished[1]["date"], "%Y-%m-%d")
+                    gap_prev = abs((d0 - d1).days)
+                    if gap_prev <= 4:
+                        had_midweek = True
+            except Exception:
+                pass
+
+        return finished[:limit], rest_days, had_midweek, last_perf
+    except Exception:
+        return [], 5, False, "Δεν υπάρχουν πρόσφατα στοιχεία"
+
+
+def extract_referee_from_summary(summary_json):
+    if not summary_json or not isinstance(summary_json, dict):
+        return "Δεν έχει ανακοινωθεί επίσημα"
+    officials = summary_json.get("gameInfo", {}).get("officials", [])
+    if officials and isinstance(officials, list):
+        names = [o.get("displayName") or o.get("fullName") for o in officials if o.get("displayName") or o.get("fullName")]
+        if names:
+            return names[0]
+    return "Δεν έχει ανακοινωθεί επίσημα"
+
 # ==============================================================================
 # DIXON-COLES + MONTE CARLO SIMULATION ENGINE (HT, FT, HT/FT, EXACT SCORE, COMBOS)
 # ==============================================================================
@@ -906,7 +998,9 @@ def _motivation_note(rank, total_teams, team_name):
 
 def inspector_ai_verdict(
     match, h_st, a_st, h_news, a_news, probs, best_pick,
-    h_rest=5, a_rest=5, weather_info=None
+    h_rest=5, a_rest=5, weather_info=None,
+    h_midweek=False, a_midweek=False, h_last_perf="", a_last_perf="",
+    travel_km=0.0, referee_name="Δεν έχει ανακοινωθεί επίσημα"
 ):
     hn, an = match["home_name"], match["away_name"]
     lam_h, lam_a = probs["lam_h"], probs["lam_a"]
@@ -973,10 +1067,49 @@ def inspector_ai_verdict(
         f"Edge <b>{best_pick['edge_pct']:+.1f}%</b>, Confidence <b>{best_pick['conf_score']}/100</b>)."
     )
 
+    mw_h_txt = "ΝΑΙ (ματς εντός ≤4 ημερών)" if h_midweek else "Όχι"
+    mw_a_txt = "ΝΑΙ (ματς εντός ≤4 ημερών)" if a_midweek else "Όχι"
+    schedule_note = (
+        f"Πρόγραμμα εβδομάδας: {hn} midweek={mw_h_txt} (τελευταίο: {h_last_perf or '-'}) | "
+        f"{an} midweek={mw_a_txt} (τελευταίο: {a_last_perf or '-'})."
+    )
+
+    travel_note = (
+        f"Απόσταση ταξιδιού φιλοξενούμενου ({an}): ~{travel_km:.0f} km προς {venue}. "
+        f"Επίδραση έδρας: {'Υψηλή' if (h_st and h_st['rank'] <= 5) else 'Κανονική/Μέτρια'}."
+    )
+
+    st_h_txt = f"#{h_st['rank']}/{h_st['total_teams']} ({h_st['pts']}β, {h_st['ppg']:.2f} PPG)" if h_st else "N/A"
+    st_a_txt = f"#{a_st['rank']}/{a_st['total_teams']} ({a_st['pts']}β, {a_st['ppg']:.2f} PPG)" if a_st else "N/A"
+    mot_h = _motivation_note(h_st["rank"], h_st["total_teams"], hn) if h_st else ""
+    mot_a = _motivation_note(a_st["rank"], a_st["total_teams"], an) if a_st else ""
+    mot_joined = " • ".join([x for x in [mot_h, mot_a] if x]) or "Κανονικό κίνητρο πρωταθλήματος"
+    motivation_note_full = f"Βαθμολογία: {hn} {st_h_txt} vs {an} {st_a_txt} | Κίνητρο: {mot_joined}."
+
+    ref_note = f"Διαιτητής: {referee_name}."
+    bad_news_items = []
+    if h_news.get("neg_flags"):
+        bad_news_items.append(f"{hn}: {', '.join(h_news['neg_flags'])}")
+    if a_news.get("neg_flags"):
+        bad_news_items.append(f"{an}: {', '.join(a_news['neg_flags'])}")
+    bad_news_note = ("Κακές ειδήσεις / Red flags: " + " | ".join(bad_news_items)) if bad_news_items else "Κακές ειδήσεις: Δεν καταγράφηκαν αρνητικά σήματα."
+
+    quant_note = (
+        f"Quantitative Μοντέλο: MC xG {lam_h:.2f} - {lam_a:.2f} (σύνολο {exp_g:.2f}) | "
+        f"Πιθανότητες 1/X/2: {probs['H']*100:.1f}% / {probs['D']*100:.1f}% / {probs['A']*100:.1f}% | "
+        f"BTTS: {probs['BTTS']*100:.1f}% | Over 2.5: {probs['O25']*100:.1f}%."
+    )
+
     return {
         "home_adv": home_adv,
         "fatigue_note": fatigue_note,
         "weather_note": weather_note,
+        "schedule_note": schedule_note,
+        "travel_note": travel_note,
+        "motivation_note_full": motivation_note_full,
+        "ref_note": ref_note,
+        "bad_news_note": bad_news_note,
+        "quant_note": quant_note,
         "tactical": tactical,
         "news_audit": news_audit,
         "trap_note": trap_note,
@@ -1185,10 +1318,30 @@ def analyze_single_match_deep(
             }
         )
 
+    ref_name = "Δεν έχει ανακοινωθεί επίσημα"
+    if m.get("event_id"):
+        try:
+            sm_ref = cached_match_summary(m.get("league_slug", ""), m.get("event_id"))
+            ref_name = extract_referee_from_summary(sm_ref)
+        except Exception:
+            ref_name = "Δεν έχει ανακοινωθεί επίσημα"
+
+    v_lat, v_lon, _ = resolve_coords(m.get("venue") or m.get("league_slug", ""))
+    a_lat, a_lon, _ = resolve_coords(m.get("away_name") or m.get("league_slug", ""))
+    travel_km = round(haversine_km(a_lat, a_lon, v_lat, v_lon), 0)
+
+    h_midweek = h_rest <= 4
+    a_midweek = a_rest <= 4
+    h_last_perf = f"Φόρμα [{m.get('home_form') or '-'}], ρεκόρ {m.get('home_record') or '-'}"
+    a_last_perf = f"Φόρμα [{m.get('away_form') or '-'}], ρεκόρ {m.get('away_record') or '-'}"
+
     best_pick = max(market_rows, key=lambda x: x["conf_score"] + max(x["edge_pct"], 0) * 1.3) if market_rows else None
     inspector = inspector_ai_verdict(
         m, h_st, a_st, h_news, a_news, probs, best_pick,
-        h_rest=h_rest, a_rest=a_rest, weather_info=weather_info
+        h_rest=h_rest, a_rest=a_rest, weather_info=weather_info,
+        h_midweek=h_midweek, a_midweek=a_midweek,
+        h_last_perf=h_last_perf, a_last_perf=a_last_perf,
+        travel_km=travel_km, referee_name=ref_name
     ) if best_pick else {}
 
     return {
@@ -1267,13 +1420,21 @@ def build_daily_tickets(analyzed_picks):
     if not analyzed_picks:
         return {}
 
-    # Best pick per unique match (prioritizes strong edge + good odds + confidence)
+    # Best pick per unique match (core playable markets with >= 42% probability; longshot HT/FT go to Joker/Surprises)
+    core_codes = {"H", "D", "A", "1X", "X2", "12", "O15", "O25", "U25", "O35", "U35", "BTTS", "NG", "1_O15", "2_O15", "BTTS_O25"}
     by_match = {}
     for p in analyzed_picks:
+        if p["pick_code"] not in core_codes or p["prob_pct"] < 42.0:
+            continue
         eid = p["event_id"]
-        rank_val = p["conf_score"] + max(p["edge_pct"], 0) * 1.6 + min(p["odd"], 4.0) * 2.5
+        rank_val = p["conf_score"] + max(p["edge_pct"], 0) * 1.4 + min(p["odd"], 3.0) * 2.0
         if eid not in by_match or rank_val > by_match[eid][0]:
             by_match[eid] = (rank_val, p)
+    # Fallback if a match had no core pick >= 42%
+    for p in analyzed_picks:
+        eid = p["event_id"]
+        if eid not in by_match and p["pick_code"] in core_codes:
+            by_match[eid] = (p["conf_score"], p)
     singles = [v[1] for v in sorted(by_match.values(), key=lambda x: x[0], reverse=True)]
 
     # Δυάδα Ασφαλείας (1.40 - 2.15)
@@ -1770,8 +1931,14 @@ def cached_google_news(query, lang):
 
 
 @st.cache_data(ttl=900, show_spinner=False)
+def cached_team_schedule_ctx(team_id, league_slug, limit=6):
+    return fetch_espn_team_schedule_context(team_id, league_slug, limit=limit)
+
+
+@st.cache_data(ttl=900, show_spinner=False)
 def cached_team_recent_results(team_id, league_slug, limit=6):
-    return fetch_espn_team_recent_results(team_id, league_slug, limit=limit)
+    res, rest_d, _, _ = fetch_espn_team_schedule_context(team_id, league_slug, limit=limit)
+    return res, rest_d
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -1779,6 +1946,235 @@ def cached_venue_weather(venue_name, league_slug):
     return fetch_venue_weather(venue_name, league_slug)
 
 
+
+
+def smart_round_stake(raw_amount):
+    """
+    Round stake to clean, natural human betting amounts (no bot-like 21.23€!).
+    """
+    val = float(raw_amount)
+    if val <= 1.0:
+        return 1.0
+    if val < 20.0:
+        return float(max(1, round(val)))
+    if val < 100.0:
+        return float(max(5, round(val / 5.0) * 5))
+    if val < 500.0:
+        return float(max(10, round(val / 10.0) * 10))
+    return float(max(25, round(val / 25.0) * 25))
+
+
+def build_compounding_plan(current_bankroll, matches_per_day=20, daily_risk_pct=10.0):
+    n_m = max(1, int(matches_per_day))
+    risk_frac = max(0.02, min(0.30, float(daily_risk_pct) / 100.0))
+    daily_budget = current_bankroll * risk_frac
+    stake_per_match = smart_round_stake(daily_budget / n_m)
+    actual_daily_cost = stake_per_match * n_m
+
+    multipliers = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 5.0]
+    rows = []
+    for mult in multipliers:
+        b = round(current_bankroll * mult, 0)
+        if b < 20:
+            continue
+        db = b * risk_frac
+        sp = smart_round_stake(db / n_m)
+        rows.append({
+            "Επίπεδο Κεφαλαίου (€)": f"€{b:,.0f}",
+            "Ημερήσιο Μπάτζετ (~)": f"€{sp * n_m:,.0f}",
+            f"Καθαρό Ποντάρισμα / Μονό ({n_m} ματς)": f"€{sp:,.0f}",
+            "Πραγματικό % Κεφαλαίου / Μέρα": f"{(sp * n_m / b) * 100:.1f}%",
+        })
+
+    return {
+        "stake_per_match": stake_per_match,
+        "actual_daily_cost": actual_daily_cost,
+        "actual_daily_pct": round((actual_daily_cost / max(current_bankroll, 1.0)) * 100.0, 1),
+        "plan_df": pd.DataFrame(rows),
+    }
+
+
+def build_20_match_system_analysis(singles, system_budget=50.0, block_size=4):
+    legs = singles[:20]
+    n = len(legs)
+    if n < 2:
+        return {"blocks_summary": {}, "sys46": {}}
+
+    b_size = max(2, min(block_size, n))
+    blocks = []
+    for i in range(0, n, b_size):
+        chunk = legs[i : i + b_size]
+        if len(chunk) < 2 and blocks:
+            blocks[-1].extend(chunk)
+        else:
+            blocks.append(chunk)
+
+    n_blocks = len(blocks)
+    stake_per_block = smart_round_stake(system_budget / max(n_blocks, 1))
+    total_block_cost = stake_per_block * n_blocks
+
+    block_rows = []
+    total_block_return = 0.0
+    max_block_return = 0.0
+    won_blocks = 0
+    lost_blocks = 0
+
+    for b_idx, blk in enumerate(blocks, start=1):
+        b_odd = 1.0
+        statuses = []
+        for l in blk:
+            b_odd *= float(l.get("odd", 1.0))
+            statuses.append(evaluate_leg_outcome(l, stake_for_leg=stake_per_block)["status"])
+        b_odd = round(b_odd, 2)
+        pot_ret = round(stake_per_block * b_odd, 2)
+        max_block_return += pot_ret
+
+        if any(s == "lost" for s in statuses):
+            b_status = "❌ ΧΑΜΕΝΟ"
+            actual_ret = 0.0
+            lost_blocks += 1
+        elif statuses and all(s == "won" for s in statuses):
+            b_status = "✅ ΚΕΡΔΙΣΜΕΝΟ"
+            actual_ret = pot_ret
+            won_blocks += 1
+        else:
+            b_status = "⏳ ΑΝΟΙΚΤΟ"
+            actual_ret = 0.0
+
+        total_block_return += actual_ret
+        block_rows.append({
+            "Μπλοκ": f"Μπλοκ #{b_idx} ({len(blk)} ματς)",
+            "Αγώνες": " | ".join([f"{x['home_name'][:10]}-{x['away_name'][:10]} ({x['pick_code']})" for x in blk]),
+            "Απόδοση Μπλοκ": b_odd,
+            "Ποντάρισμα €": f"€{stake_per_block:.0f}",
+            "Πιθανή Πληρωμή €": f"€{pot_ret:.2f}",
+            "Κατάσταση": b_status,
+            "Επιστροφή €": f"€{actual_ret:.2f}",
+        })
+
+    avg_b_odd = float(np.mean([r["Απόδοση Μπλοκ"] for r in block_rows])) if block_rows else 1.0
+    blocks_needed_breakeven = max(1, math.ceil(total_block_cost / max(stake_per_block * avg_b_odd, 1.0)))
+
+    blocks_summary = {
+        "n_blocks": n_blocks,
+        "stake_per_block": stake_per_block,
+        "total_cost": round(total_block_cost, 2),
+        "total_return": round(total_block_return, 2),
+        "net_pnl": round(total_block_return - total_block_cost, 2),
+        "max_return": round(max_block_return, 2),
+        "won_blocks": won_blocks,
+        "lost_blocks": lost_blocks,
+        "breakeven_blocks": blocks_needed_breakeven,
+        "df": pd.DataFrame(block_rows),
+    }
+
+    from itertools import combinations
+    top6 = legs[:6]
+    sys46 = {}
+    if len(top6) >= 4:
+        k_req = 4 if len(top6) >= 5 else 3
+        combos = list(combinations(top6, k_req))
+        n_cols = len(combos)
+        col_stake = max(1.0, round(system_budget / n_cols, 1))
+        if col_stake >= 2.0:
+            col_stake = float(round(col_stake))
+        tot_sys_cost = round(col_stake * n_cols, 2)
+        sys_ret = 0.0
+        sys_max_ret = 0.0
+        won_cols = 0
+        for cmb in combos:
+            c_odd = 1.0
+            c_sts = []
+            for l in cmb:
+                c_odd *= float(l.get("odd", 1.0))
+                c_sts.append(evaluate_leg_outcome(l, stake_for_leg=col_stake)["status"])
+            sys_max_ret += col_stake * c_odd
+            if all(s == "won" for s in c_sts):
+                sys_ret += col_stake * c_odd
+                won_cols += 1
+        sys46 = {
+            "label": f"Ζητούμενα {k_req}/{len(top6)} ({n_cols} στήλες)",
+            "n_cols": n_cols,
+            "col_stake": col_stake,
+            "total_cost": tot_sys_cost,
+            "actual_return": round(sys_ret, 2),
+            "net_pnl": round(sys_ret - tot_sys_cost, 2),
+            "max_return": round(sys_max_ret, 2),
+            "won_cols": won_cols,
+        }
+
+    return {"blocks_summary": blocks_summary, "sys46": sys46}
+
+
+def run_period_daily_backtest(
+    df, start_date, end_date, stake_per_match=5.0, min_edge=0.05, odds_source="Bet365", market="1X2"
+):
+    trades_df, eq_df, max_dd = run_point_in_time_backtest(
+        df,
+        strategy_mode="Quant Value (Poisson+DC)",
+        market=market,
+        min_edge=min_edge,
+        min_games=5,
+        initial_bankroll=1000.0,
+        sizing_mode="Flat 2%",
+        flat_stake_pct=0.02,
+        max_odd=5.5,
+        odds_source=odds_source,
+    )
+    if trades_df.empty:
+        return pd.DataFrame(), pd.DataFrame(), {}
+
+    trades_df = trades_df.copy()
+    trades_df["DateDT"] = pd.to_datetime(trades_df["Date"])
+    s_dt = pd.to_datetime(start_date)
+    e_dt = pd.to_datetime(end_date)
+    sub = trades_df[(trades_df["DateDT"] >= s_dt) & (trades_df["DateDT"] <= e_dt)].copy()
+    if sub.empty:
+        return pd.DataFrame(), pd.DataFrame(), {}
+
+    sub["Ποντάρισμα €"] = float(stake_per_match)
+    sub["Επιστροφή €"] = np.where(sub["Result"] == "✅ WIN", sub["Odd"] * float(stake_per_match), 0.0)
+    sub["Καθαρό €"] = sub["Επιστροφή €"] - sub["Ποντάρισμα €"]
+
+    daily_agg = (
+        sub.groupby("Date", as_index=False)
+        .agg(
+            matches_cnt=("Match", "count"),
+            won_cnt=("Result", lambda x: (x == "✅ WIN").sum()),
+            cost_eur=("Ποντάρισμα €", "sum"),
+            ret_eur=("Επιστροφή €", "sum"),
+            net_eur=("Καθαρό €", "sum"),
+        )
+    )
+    daily_agg["ROI %"] = np.where(daily_agg["cost_eur"] > 0, (daily_agg["net_eur"] / daily_agg["cost_eur"]) * 100.0, 0.0).round(1)
+    daily_agg["Σωρευτικό Κέρδος €"] = daily_agg["net_eur"].cumsum().round(2)
+    daily_agg = daily_agg.rename(columns={
+        "Date": "Ημερομηνία",
+        "matches_cnt": "Ματς",
+        "won_cnt": "Κερδισμένα",
+        "cost_eur": "Κόστος €",
+        "ret_eur": "Επιστροφή €",
+        "net_eur": "Καθαρό €",
+    })
+
+    tot_cost = float(sub["Ποντάρισμα €"].sum())
+    tot_ret = float(sub["Επιστροφή €"].sum())
+    tot_net = tot_ret - tot_cost
+    wins = int((sub["Result"] == "✅ WIN").sum())
+    losses = len(sub) - wins
+    roi = (tot_net / tot_cost * 100.0) if tot_cost > 0 else 0.0
+
+    summary = {
+        "bets": len(sub),
+        "wins": wins,
+        "losses": losses,
+        "win_rate": round((wins / len(sub)) * 100.0, 1),
+        "total_cost": round(tot_cost, 2),
+        "total_return": round(tot_ret, 2),
+        "net_pnl": round(tot_net, 2),
+        "roi_pct": round(roi, 2),
+    }
+    return sub.drop(columns=["DateDT"]), daily_agg, summary
 
 def evaluate_all_singles_flat(singles, flat_stake_eur=20.0):
     """
@@ -1907,10 +2303,16 @@ def evaluate_all_in_one_parlay(singles, parlay_stake_eur=20.0, max_legs=10):
     }
 
 def evaluate_leg_outcome(leg, stake_for_leg=20.0):
+    """
+    Strictly and accurately evaluates match outcome for ALL markets including
+    1X2, Double Chance, Goals, BTTS, Combos, Half-Time (HT_*), and HT/FT (HTFT_*).
+    NEVER defaults unknown or unverified markets to 'won'.
+    """
     state = str(leg.get("state", "pre")).lower()
     raw_sc = str(leg.get("final_score", "")).strip()
-    m_sc = re.match(r"^\s*(\d+)\s*-\s*(\d+)\s*$", raw_sc)
-    ht_sc = str(leg.get("ht_score", "")).strip() or None
+    m_sc = re.match(r"^\s*(\d+)\s*[-–]\s*(\d+)\s*$", raw_sc)
+    raw_ht = str(leg.get("ht_score", "") or "").strip()
+    m_ht = re.match(r"^\s*(\d+)\s*[-–]\s*(\d+)\s*$", raw_ht)
 
     if not m_sc or state not in ("post", "in"):
         return {
@@ -1924,7 +2326,7 @@ def evaluate_leg_outcome(leg, stake_for_leg=20.0):
 
     hs, as_ = int(m_sc.group(1)), int(m_sc.group(2))
     ft_str = f"{hs}-{as_}"
-    ht_part = f"Ημίχρονο: <span style='color:#00D9F5; font-size:1.18rem;'>{ht_sc}</span> • " if ht_sc else ""
+    ht_part = f"Ημίχρονο: <span style='color:#00D9F5; font-size:1.18rem;'>{raw_ht}</span> • " if m_ht else ""
     tag = "FT" if state == "post" else f"LIVE {leg.get('clock', '')}".strip()
     ft_html = f'<span class="ft-score-pill">{tag} Σκορ: {ft_str}</span>'
     ht_ft_side_html = (
@@ -1935,74 +2337,107 @@ def evaluate_leg_outcome(leg, stake_for_leg=20.0):
     odd_val = float(leg.get("odd", 1.0))
     net_win_eur = stake_for_leg * max(0.0, odd_val - 1.0)
     gross_ret_eur = stake_for_leg * odd_val
+    code = str(leg.get("pick_code", "")).strip()
 
-    code = leg.get("pick_code", "")
-    if state == "post":
-        if code == "H":
-            won = hs > as_
-        elif code == "D":
-            won = hs == as_
-        elif code == "A":
-            won = as_ > hs
-        elif code == "1X":
-            won = hs >= as_
-        elif code == "X2":
-            won = as_ >= hs
-        elif code == "12":
-            won = hs != as_
-        elif code == "O15":
-            won = (hs + as_) > 1
-        elif code == "O25":
-            won = (hs + as_) > 2
-        elif code == "U25":
-            won = (hs + as_) <= 2
-        elif code == "O35":
-            won = (hs + as_) > 3
-        elif code == "U35":
-            won = (hs + as_) <= 3
-        elif code == "BTTS":
-            won = (hs >= 1) and (as_ >= 1)
-        elif code == "NG":
-            won = (hs == 0) or (as_ == 0)
-        elif code == "1_O15":
-            won = (hs > as_) and ((hs + as_) > 1)
-        elif code == "2_O15":
-            won = (as_ > hs) and ((hs + as_) > 1)
-        elif code == "BTTS_O25":
-            won = (hs >= 1) and (as_ >= 1) and ((hs + as_) > 2)
+    def make_result(status_str, custom_msg=None):
+        if status_str == "won":
+            st_html = f'<div class="outcome-sub-won">✅ ΚΕΡΔΙΣΜΕΝΟ +€{net_win_eur:.2f} (Επιστροφή €{gross_ret_eur:.2f} / ποντάρισμα €{stake_for_leg:.0f})</div>'
+            return {
+                "status": "won",
+                "ft_badge_html": ft_html,
+                "ht_ft_side_html": ht_ft_side_html,
+                "odd_class": "odd-pill",
+                "pick_class": "pick-title-won",
+                "status_html": st_html,
+            }
+        elif status_str == "lost":
+            st_html = '<div class="outcome-sub-lost">❌ ΧΑΜΕΝΟ</div>'
+            return {
+                "status": "lost",
+                "ft_badge_html": ft_html,
+                "ht_ft_side_html": ht_ft_side_html,
+                "odd_class": "odd-pill-lost",
+                "pick_class": "pick-title-lost",
+                "status_html": st_html,
+            }
         else:
-            won = True
+            st_html = f'<div style="color:#94AAC6; font-size:0.85rem; margin-top:4px;">{custom_msg}</div>' if custom_msg else ""
+            return {
+                "status": "pending",
+                "ft_badge_html": ft_html,
+                "ht_ft_side_html": ht_ft_side_html,
+                "odd_class": "odd-pill",
+                "pick_class": "pick-title-pending",
+                "status_html": st_html,
+            }
 
-        status = "won" if won else "lost"
-        status_html = (
-            f'<div class="outcome-sub-won">✅ ΚΕΡΔΙΣΜΕΝΟ +€{net_win_eur:.2f} (Επιστροφή €{gross_ret_eur:.2f} / ποντάρισμα €{stake_for_leg:.0f})</div>'
-            if won
-            else '<div class="outcome-sub-lost">❌ ΧΑΜΕΝΟ</div>'
-        )
-        return {
-            "status": status,
-            "ft_badge_html": ft_html,
-            "ht_ft_side_html": ht_ft_side_html,
-            "odd_class": "odd-pill" if won else "odd-pill-lost",
-            "pick_class": "pick-title-won" if won else "pick-title-lost",
-            "status_html": status_html,
-        }
+    if state == "post":
+        act_ft = "1" if hs > as_ else ("X" if hs == as_ else "2")
+        act_ht = None
+        if m_ht:
+            h_ht, a_ht = int(m_ht.group(1)), int(m_ht.group(2))
+            act_ht = "1" if h_ht > a_ht else ("X" if h_ht == a_ht else "2")
+
+        if code == "H":
+            return make_result("won" if hs > as_ else "lost")
+        elif code == "D":
+            return make_result("won" if hs == as_ else "lost")
+        elif code == "A":
+            return make_result("won" if as_ > hs else "lost")
+        elif code == "1X":
+            return make_result("won" if hs >= as_ else "lost")
+        elif code == "X2":
+            return make_result("won" if as_ >= hs else "lost")
+        elif code == "12":
+            return make_result("won" if hs != as_ else "lost")
+        elif code == "O15":
+            return make_result("won" if (hs + as_) > 1 else "lost")
+        elif code == "O25":
+            return make_result("won" if (hs + as_) > 2 else "lost")
+        elif code == "U25":
+            return make_result("won" if (hs + as_) <= 2 else "lost")
+        elif code == "O35":
+            return make_result("won" if (hs + as_) > 3 else "lost")
+        elif code == "U35":
+            return make_result("won" if (hs + as_) <= 3 else "lost")
+        elif code == "BTTS":
+            return make_result("won" if (hs >= 1 and as_ >= 1) else "lost")
+        elif code == "NG":
+            return make_result("won" if (hs == 0 or as_ == 0) else "lost")
+        elif code == "1_O15":
+            return make_result("won" if (hs > as_ and (hs + as_) > 1) else "lost")
+        elif code == "2_O15":
+            return make_result("won" if (as_ > hs and (hs + as_) > 1) else "lost")
+        elif code == "BTTS_O25":
+            return make_result("won" if (hs >= 1 and as_ >= 1 and (hs + as_) > 2) else "lost")
+        elif code in ("HT_1", "HT_X", "HT_2"):
+            exp_ht = code.split("_")[1]
+            if act_ht is None:
+                return make_result("pending", "⏳ Δεν υπάρχει επίσημο σκορ ημιχρόνου για έλεγχο")
+            return make_result("won" if act_ht == exp_ht else "lost")
+        elif code.startswith("HTFT_") and len(code) == 7:
+            exp_ht = code[5]
+            exp_ft = code[6]
+            # If the Full-Time part does not match, it is 100% LOST even if HT score is missing!
+            if act_ft != exp_ft:
+                return make_result("lost")
+            # Full-Time matched; check Half-Time if available
+            if act_ht is None:
+                return make_result("pending", "⏳ Το τελικό πέρασε, αλλά λείπει το σκορ ημιχρόνου για επιβεβαίωση Η/Τ")
+            return make_result("won" if act_ht == exp_ht else "lost")
+        else:
+            # Never default unknown market codes to won!
+            return make_result("pending", "⏳ Μη επιβεβαιωμένη αγορά")
     else:
+        # In-play definitive loss checks
         def_lost = False
-        if code in ("U25",) and (hs + as_) > 2:
+        if code == "U25" and (hs + as_) > 2:
             def_lost = True
-        elif code in ("U35",) and (hs + as_) > 3:
+        elif code == "U35" and (hs + as_) > 3:
             def_lost = True
-        status = "lost" if def_lost else "pending"
-        status_html = '<div class="outcome-sub-lost">❌ ΧΑΜΕΝΟ</div>' if def_lost else ""
-        return {
-            "status": status,
-            "ft_badge_html": ft_html,
-            "ht_ft_side_html": ht_ft_side_html,
-            "odd_class": "odd-pill-lost" if def_lost else "odd-pill",
-            "pick_class": "pick-title-lost" if def_lost else "pick-title-pending",
-            "status_html": status_html,
-        }
+        elif code == "NG" and (hs >= 1 and as_ >= 1):
+            def_lost = True
+        return make_result("lost" if def_lost else "pending")
 
 
 def render_match_inspector_panel(rep, prefix="insp"):
@@ -2028,11 +2463,15 @@ def render_match_inspector_panel(rep, prefix="insp"):
             <hr style="border-color:#1D354C; margin:12px 0;">
             <div style="font-size:0.9rem; color:#E2EFFA; line-height:1.58;">
                 <b>🎯 Συμπέρασμα Inspector:</b> {md_bold_to_html(insp.get('verdict', ''))}<br>
-                <b>🏟️ Έδρα & Μετακίνηση:</b> {insp.get('home_adv', '')}<br>
+                <b>📊 Βαθμολογία & Κίνητρο:</b> {insp.get('motivation_note_full', '')}<br>
+                <b>🗓️ Πρόγραμμα & Προηγούμενο Ματς:</b> {insp.get('schedule_note', '')}<br>
+                <b>✈️ Ταξίδι & Έδρα:</b> {insp.get('travel_note', '')} | {insp.get('home_adv', '')}<br>
                 <b>🔋 Κούραση & Φρεσκάδα:</b> {insp.get('fatigue_note', '')}<br>
                 <b>🌤️ Καιρός Γηπέδου:</b> {insp.get('weather_note', '')}<br>
+                <b>🧑‍⚖️ Διαιτητής:</b> {insp.get('ref_note', '')}<br>
+                <b>📰 Κακές Ειδήσεις & Παράγοντες:</b> {insp.get('bad_news_note', '')} | {insp.get('news_audit', '')}<br>
+                <b>📐 Quantitative Ανάλυση:</b> {insp.get('quant_note', '')}<br>
                 <b>⚔️ Φόρμα, Τακτική & Στατιστικά:</b> {insp.get('tactical', '')}<br>
-                <b>📰 Ειδήσεις & Παράγοντες:</b> {insp.get('news_audit', '')}<br>
                 <b>⚠️ Έλεγχος Παγίδας / Ίντριγκας:</b> {insp.get('trap_note', '')}
             </div>
         </div>
@@ -2463,18 +2902,98 @@ with tab1:
                 suggested_stake=mega_parlay_stake,
             )
 
+            if any(s.get("state") == "post" for s in singles):
+                st.warning(
+                    "⚠️ **Σημαντική Επισήμανση Ακρίβειας (Look-Ahead Bias):** Για αγώνες που έχουν ήδη λήξει (`FT`), οι τωρινές βαθμολογίες/φόρμα του ESPN περιλαμβάνουν ήδη το τελικό αποτέλεσμα και οι `Est. Odd` είναι εκτιμήσεις μοντέλου — γι' αυτό τα νούμερα μπορεί να φαίνονται υπερβολικά καλά (+80% ROI). Για **100% αληθινό έλεγχο χωρίς κλεψιές**, τρέξε το **Πραγματικό Backtest Περιόδου/Ημέρας** ακριβώς από κάτω (με αληθινές αποδόσεις Bet365/Pinnacle & αυστηρά προηγούμενα δεδομένα)!"
+                )
+
             st.divider()
-            st.markdown("### 🧠 Τι Σύστημα Πονταρίσματος Προτείνεται")
-            st.markdown(
-                """
-                <div class="inspector-box">
-                    <b>1. Βασικός Κορμός — Μονά με Σταθερή Μονάδα (Flat 1%–2% Bankroll):</b> Το πιο ασφαλές σύστημα σε βάθος χρόνου για να «γράφει» θετικό Edge χωρίς να σε καίει ένα χαμένο ματς στο παρολί.<br>
-                    <b>2. Δεύτερο Επίπεδο — Δυάδες / Τριάδες (1.5x – 1x μονάδα):</b> Κρατάς λίγα ματς (2–3) με υψηλή πιθανότητα ή καθαρό Edge, όπου η μεταβλητότητα παραμένει ελεγχόμενη.<br>
-                    <b>3. Επιθετικό / Fun — Παρολί 70%+ ή Μεγάλο Παρολί (0.25x μονάδα):</b> Μικρό ποσό για μεγάλη απόδοση, ώστε ακόμα κι αν σπάσει το παρολί η ζημιά να είναι μικρή.
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+            st.markdown("### 📈 Κομπιουτεράκι Κεφαλαίου & Προσεκτικού Compounding (Καθαρά Στρογγυλεμένα Ποσά)")
+            st.caption("Βάζεις το τρέχον κεφάλαιό σου (π.χ. όσο ανεβαίνει ο λογαριασμός) και σου βγάζει **καθαρά ανθρώπινα ποσά** (π.χ. €5, €10, €15, €25 — ποτέ ύποπτα δεκαδικά τύπου €21.23) για να προστατεύεις τον λογαριασμό σου.")
+
+            cp1, cp2, cp3 = st.columns(3)
+            user_bankroll = cp1.number_input("Τρέχον Κεφάλαιο Λογαριασμού (€)", min_value=20.0, max_value=100000.0, value=500.0, step=50.0, key="comp_bankroll_inp")
+            comp_n_matches = cp2.number_input("Αριθμός Μονών Ματς Ημέρας", min_value=1, max_value=30, value=min(20, max(1, len(singles))), step=1, key="comp_matches_inp")
+            comp_risk_pct = cp3.slider("Ημερήσιο Ρίσκο (% Κεφαλαίου)", min_value=4, max_value=25, value=10, key="comp_risk_sl")
+
+            comp_res = build_compounding_plan(user_bankroll, matches_per_day=comp_n_matches, daily_risk_pct=comp_risk_pct)
+            cm1, cm2, cm3 = st.columns(3)
+            cm1.metric("🎯 Καθαρό Ποντάρισμα / Μονό", f"€{comp_res['stake_per_match']:.0f}")
+            cm2.metric("Συνολικό Ποντάρισμα Ημέρας", f"€{comp_res['actual_daily_cost']:.0f}")
+            cm3.metric("Πραγματικό Ρίσκο Ημέρας", f"{comp_res['actual_daily_pct']}% κεφαλαίου")
+
+            with st.expander("📊 Πίνακας Κλιμάκωσης (Compounding) — Πόσο να ποντάρεις καθώς ανεβαίνει ο λογαριασμός", expanded=True):
+                st.dataframe(comp_res["plan_df"], use_container_width=True, hide_index=True)
+
+            st.divider()
+            st.markdown("### 🧩 Σύστημα Παρολί για 10–20 Αγώνες (Στόχος: Επιστροφή Κεφαλαίου + Μεγάλο Κέρδος)")
+            st.caption("Ένα σκέτο 20άρι παρολί σπάει εύκολα. Σπάζοντας τους αγώνες σε **Μπλοκ των 4** (π.χ. 5 τετράδες) ή παίζοντας **Ζητούμενα 4/6 (15 στήλες)** στα 6 καλύτερα, αρκεί να περάσει 1 μπλοκ για να πάρεις πίσω τα λεφτά σου, ενώ με 2–3 μπλοκ γράφεις μεγάλο ταμείο!")
+
+            sy1, sy2 = st.columns(2)
+            sys_budget = sy1.number_input("Συνολικό Μπάτζετ για Σύστημα (€)", min_value=10.0, max_value=5000.0, value=50.0, step=10.0, key="sys20_budget_inp")
+            sys_blk_size = sy2.selectbox("Μέγεθος Μπλοκ (Ομάδες Αγώνων)", [3, 4, 5], index=1, key="sys20_blk_sel")
+
+            sys_out = build_20_match_system_analysis(singles, system_budget=sys_budget, block_size=sys_blk_size)
+            bs = sys_out.get("blocks_summary", {})
+            s46 = sys_out.get("sys46", {})
+
+            if bs and not bs["df"].empty:
+                st.markdown(f"#### 🔹 Επιλογή Α: {bs['n_blocks']} Ανεξάρτητα Μπλοκ των {sys_blk_size} Αγώνων")
+                bm1, bm2, bm3, bm4 = st.columns(4)
+                bm1.metric("Κόστος Συστήματος", f"€{bs['total_cost']:.0f}", f"€{bs['stake_per_block']:.0f} / μπλοκ")
+                bm2.metric("Μπλοκ για Επιστροφή (Breakeven)", f"{bs['breakeven_blocks']} από {bs['n_blocks']}")
+                bm3.metric("Μέγιστη Πληρωμή (αν περάσουν όλα)", f"€{bs['max_return']:,.2f}")
+                bm4.metric("Τρέχον Αποτέλεσμα Μπλοκ", f"€{bs['net_pnl']:+.2f}", f"Επιστροφή €{bs['total_return']:.2f}")
+                st.dataframe(bs["df"], use_container_width=True, hide_index=True)
+
+            if s46:
+                st.markdown(f"#### 🔹 Επιλογή Β: {s46['label']} στα Top 6 Ματς (Κλασικό Σύστημα Ζητουμένων)")
+                sm1, sm2, sm3, sm4 = st.columns(4)
+                sm1.metric("Κόστος Συστήματος", f"€{s46['total_cost']:.2f}", f"€{s46['col_stake']:.2f} / στήλη")
+                sm2.metric("Κερδισμένες Στήλες", f"{s46['won_cols']} / {s46['n_cols']}")
+                sm3.metric("Μέγιστη Πληρωμή (6/6)", f"€{s46['max_return']:,.2f}")
+                sm4.metric("Τρέχον Καθαρό Αποτέλεσμα", f"€{s46['net_pnl']:+.2f}", f"Επιστροφή €{s46['actual_return']:.2f}")
+
+            st.divider()
+            st.markdown("### 🧪 Πραγματικό Backtest Περιόδου & Ημέρας (Αληθινές Αποδόσεις Bet365 / Pinnacle — 0% Κλεψιά)")
+            st.caption("Έλεγξε αν η στρατηγική των μονών βγάζει **πραγματικά κέρδος** σε συγκεκριμένη μέρα ή περίοδο (π.χ. 1 μήνα ή 1 σεζόν) χρησιμοποιώντας αυστηρά τα τότε δεδομένα και τις τότε πραγματικές αποδόσεις.")
+
+            pb1, pb2, pb3, pb4 = st.columns(4)
+            pb_league = pb1.selectbox("Πρωτάθλημα", list(FD_LEAGUES.keys()), key="pb_league_sel")
+            pb_season = pb2.selectbox("Σεζόν", ["2627", "2526", "2425", "2324"], index=1, key="pb_season_sel")
+            pb_odds = pb3.selectbox("Bookmaker", ["Bet365", "Market Max", "Pinnacle Opening"], key="pb_odds_sel")
+            pb_stake = pb4.number_input("Ποσό ανά Μονό (€)", min_value=1.0, max_value=1000.0, value=5.0, step=1.0, key="pb_stake_inp")
+
+            pb5, pb6, pb7 = st.columns(3)
+            pb_start = pb5.date_input("Από Ημερομηνία", value=datetime(2025, 8, 1), key="pb_start_dt")
+            pb_end = pb6.date_input("Έως Ημερομηνία", value=datetime.now(), key="pb_end_dt")
+            pb_min_edge = pb7.slider("Ελάχιστο Edge (%)", 1, 15, 5, key="pb_edge_sl")
+
+            if st.button("🚀 Τρέξε Αληθινό Backtest Περιόδου / Ημέρας", type="primary", use_container_width=True, key="pb_run_btn"):
+                with st.spinner("Τρέχω χρονολογικό Point-in-Time backtest με πραγματικές αποδόσεις..."):
+                    df_pb = cached_fd_csv(pb_season, FD_LEAGUES[pb_league])
+                    if df_pb is None or df_pb.empty:
+                        st.error(f"Δεν βρέθηκε dataset για {pb_league} σεζόν {pb_season}. Δοκίμασε σεζόν 2526 ή 2425.")
+                    else:
+                        sub_tr, daily_df, p_sum = run_period_daily_backtest(
+                            df_pb, pb_start, pb_end,
+                            stake_per_match=pb_stake, min_edge=pb_min_edge / 100.0,
+                            odds_source=pb_odds, market="1X2"
+                        )
+                        if sub_tr.empty:
+                            st.warning("Δεν βρέθηκαν αγώνες με αυτά τα φίλτρα στις επιλεγμένες ημερομηνίες. Διεύρυνε το εύρος ημερομηνιών ή άλλαξε σεζόν.")
+                        else:
+                            pm1, pm2, pm3, pm4 = st.columns(4)
+                            pm1.metric("Σύνολο Μονών", f"{p_sum['bets']} ({p_sum['wins']}W-{p_sum['losses']}L)", f"WR {p_sum['win_rate']}%")
+                            pm2.metric("Συνολικό Κόστος", f"€{p_sum['total_cost']:,.2f}")
+                            pm3.metric("Συνολικές Επιστροφές", f"€{p_sum['total_return']:,.2f}")
+                            pm4.metric("Πραγματικό Καθαρό Κέρδος", f"€{p_sum['net_pnl']:+,.2f}", f"ROI: {p_sum['roi_pct']:+.2f}%")
+
+                            st.markdown("##### 📅 Ανάλυση ανά Ημέρα (Πραγματικό Ταμείο Ημέρας)")
+                            st.dataframe(daily_df, use_container_width=True, hide_index=True)
+
+                            with st.expander("📋 Αναλυτικά Όλα τα Μονά της Περιόδου"):
+                                st.dataframe(sub_tr, use_container_width=True, hide_index=True)
 
             st.markdown("#### 📖 Αναλυτική Αιτιολόγηση («ΓΙΑΤΙ») ανά Αγώνα")
             for idx, s in enumerate(singles[:15], start=1):
