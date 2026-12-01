@@ -5,6 +5,7 @@ import requests
 import urllib.parse
 import re
 import math
+import json
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -1182,6 +1183,66 @@ def _build_reason_clean(
     return " ".join(parts)
 
 
+
+def strip_postmatch_leakage(m, h_st, a_st):
+    """
+    Strictly removes this match's own result from ESPN standings & form strings
+    when m["state"] == "post", preventing post-match look-ahead leakage.
+    Returns (h_st_pre, a_st_pre, h_form_pre, a_form_pre, scrubbed_bool).
+    """
+    h_form = str(m.get("home_form", "") or "")
+    a_form = str(m.get("away_form", "") or "")
+    if str(m.get("state", "pre")).lower() != "post":
+        return h_st, a_st, h_form, a_form, False
+
+    try:
+        hs = int(str(m.get("home_score", "0")).strip())
+        as_ = int(str(m.get("away_score", "0")).strip())
+    except Exception:
+        return h_st, a_st, h_form, a_form, False
+
+    def _rewind_standing(st_obj, gf_match, ga_match):
+        if not st_obj or not isinstance(st_obj, dict):
+            return st_obj
+        cp = dict(st_obj)
+        old_gp = float(cp.get("gp", 1.0))
+        if old_gp > 1.0:
+            new_gp = old_gp - 1.0
+            tot_gf = max(0.0, float(cp.get("gf_pg", 1.35)) * old_gp - float(gf_match))
+            tot_ga = max(0.0, float(cp.get("ga_pg", 1.35)) * old_gp - float(ga_match))
+            pts_match = 3 if gf_match > ga_match else (1 if gf_match == ga_match else 0)
+            new_pts = max(0, int(cp.get("pts", 0)) - pts_match)
+            cp["gp"] = new_gp
+            cp["raw_gp"] = max(0, int(cp.get("raw_gp", int(old_gp))) - 1)
+            cp["gf_pg"] = tot_gf / new_gp
+            cp["ga_pg"] = tot_ga / new_gp
+            cp["pts"] = new_pts
+            cp["ppg"] = new_pts / new_gp
+        return cp
+
+    h_st_pre = _rewind_standing(h_st, hs, as_)
+    a_st_pre = _rewind_standing(a_st, as_, hs)
+
+    # Strip the match's own W/D/L from form string (ESPN appends latest result)
+    def _rewind_form(f_str, expected_char):
+        clean = [c.upper() for c in f_str if c.upper() in ("W", "D", "L")]
+        if not clean:
+            return ""
+        if clean[-1] == expected_char:
+            clean = clean[:-1]
+        elif clean[0] == expected_char:
+            clean = clean[1:]
+        else:
+            clean = clean[:-1]
+        return "".join(clean)
+
+    h_exp = "W" if hs > as_ else ("D" if hs == as_ else "L")
+    a_exp = "W" if as_ > hs else ("D" if hs == as_ else "L")
+    h_form_pre = _rewind_form(h_form, h_exp)
+    a_form_pre = _rewind_form(a_form, a_exp)
+
+    return h_st_pre, a_st_pre, h_form_pre, a_form_pre, True
+
 def analyze_single_match_deep(
     m, standings_map, news_cache=None, h_rest=5, a_rest=5, weather_info=None
 ):
@@ -1189,8 +1250,10 @@ def analyze_single_match_deep(
         news_cache = {}
     slug = m["league_slug"]
     st_dict = standings_map.get(slug, {})
-    h_st = _lookup_standing(st_dict, m.get("home_id"), m["home_name"])
-    a_st = _lookup_standing(st_dict, m.get("away_id"), m["away_name"])
+    h_st_raw = _lookup_standing(st_dict, m.get("home_id"), m["home_name"])
+    a_st_raw = _lookup_standing(st_dict, m.get("away_id"), m["away_name"])
+    # Strict Zero Look-Ahead: rewind standings & form if match is already finished (FT)
+    h_st, a_st, h_form_pre, a_form_pre, is_scrubbed = strip_postmatch_leakage(m, h_st_raw, a_st_raw)
 
     avg_h, avg_a = 1.48, 1.18
     if h_st and a_st:
@@ -1204,8 +1267,8 @@ def analyze_single_match_deep(
     else:
         lam_h, lam_a = avg_h, avg_a
 
-    h_form_val = form_score(m.get("home_form", ""))
-    a_form_val = form_score(m.get("away_form", ""))
+    h_form_val = form_score(h_form_pre)
+    a_form_val = form_score(a_form_pre)
     lam_h *= 1.0 + (h_form_val - 0.5) * 0.24 - (a_form_val - 0.5) * 0.10
     lam_a *= 1.0 + (a_form_val - 0.5) * 0.24 - (h_form_val - 0.5) * 0.10
 
@@ -1223,8 +1286,13 @@ def analyze_single_match_deep(
         lam_a *= 0.92
 
     empty_news = {"neg_count": 0, "pos_count": 0, "neg_flags": [], "pos_flags": [], "headline": "", "net_impact": 0.0}
-    h_news = news_cache.get(m["home_name"], empty_news)
-    a_news = news_cache.get(m["away_name"], empty_news)
+    # Never inject live post-match Google News into already-finished matches (zero look-ahead!)
+    if is_scrubbed:
+        h_news = empty_news
+        a_news = empty_news
+    else:
+        h_news = news_cache.get(m["home_name"], empty_news)
+        a_news = news_cache.get(m["away_name"], empty_news)
     lam_h *= (1.0 + h_news["net_impact"] - (a_news["net_impact"] * 0.4))
     lam_a *= (1.0 + a_news["net_impact"] - (h_news["net_impact"] * 0.4))
 
@@ -1368,7 +1436,7 @@ def analyze_daily_slate(matches, standings_map, scan_news=True, max_news_matches
 
     news_cache = {}
     if scan_news and active_matches:
-        target_matches = active_matches[:max_news_matches]
+        target_matches = [m for m in active_matches if m.get("state") != "post"][:max_news_matches]
         teams_to_scan = []
         for m in target_matches:
             teams_to_scan.append((m["home_name"], m["league_slug"]))
@@ -2903,9 +2971,94 @@ with tab1:
             )
 
             if any(s.get("state") == "post" for s in singles):
-                st.warning(
-                    "⚠️ **Σημαντική Επισήμανση Ακρίβειας (Look-Ahead Bias):** Για αγώνες που έχουν ήδη λήξει (`FT`), οι τωρινές βαθμολογίες/φόρμα του ESPN περιλαμβάνουν ήδη το τελικό αποτέλεσμα και οι `Est. Odd` είναι εκτιμήσεις μοντέλου — γι' αυτό τα νούμερα μπορεί να φαίνονται υπερβολικά καλά (+80% ROI). Για **100% αληθινό έλεγχο χωρίς κλεψιές**, τρέξε το **Πραγματικό Backtest Περιόδου/Ημέρας** ακριβώς από κάτω (με αληθινές αποδόσεις Bet365/Pinnacle & αυστηρά προηγούμενα δεδομένα)!"
+                st.info(
+                    "🛡️ **Strict Pre-Match Mode (0% Look-Ahead):** Για τους ληγμένους αγώνες (`FT`), το μοντέλο αφαίρεσε αυτόματα τα γκολ, τους βαθμούς, τη φόρμα και τα μετα-αγωνιστικά νέα του ίδιου του αγώνα πριν βγάλει την πρόβλεψη. Για απόλυτη επαλήθευση με πραγματικές αποδόσεις πριν τη σέντρα, κλείδωσε τις προβλέψεις πριν ξεκινήσουν τα ματς (παρακάτω) ή τρέξε το Backtest Περιόδου/Ημέρας."
                 )
+
+            st.divider()
+            st.markdown("### 🔒 Κλείδωμα Προβλέψεων Πριν τη Σέντρα (Pre-Match Snapshot Vault)")
+            st.caption("Πάτα **Κλείδωμα** πριν αρχίσουν τα ματς για να αποθηκεύσεις τις ακριβείς προ-αγωνιστικές προβλέψεις σε αρχείο `.json` και να τις ελέγξεις μετά τη λήξη χωρίς καμία αλλαγή.")
+            lk1, lk2 = st.columns(2)
+            with lk1:
+                snapshot_payload = {
+                    "locked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "coupon_date": date_str,
+                    "singles": [
+                        {
+                            "event_id": s.get("event_id"),
+                            "match": s.get("match"),
+                            "league": s.get("league"),
+                            "pick_code": s.get("pick_code"),
+                            "pick_label": s.get("pick_label"),
+                            "odd": s.get("odd"),
+                            "prob_pct": s.get("prob_pct"),
+                            "edge_pct": s.get("edge_pct"),
+                            "pre_xg": s.get("pre_xg"),
+                            "xg_pair": s.get("xg_pair"),
+                        }
+                        for s in singles
+                    ],
+                }
+                st.download_button(
+                    "🔒 Κλείδωσε & Κατέβασε Προβλέψεις Πριν τη Σέντρα (.json)",
+                    data=json.dumps(snapshot_payload, ensure_ascii=False, indent=2).encode("utf-8"),
+                    file_name=f"quant_pitch_locked_{date_str}.json",
+                    mime="application/json",
+                    use_container_width=True,
+                )
+            with lk2:
+                uploaded_lock = st.file_uploader("📂 Φόρτωσε Κλειδωμένο Αρχείο (.json) για Έλεγχο Αποτελεσμάτων", type=["json"], key="upload_locked_json")
+                if uploaded_lock is not None:
+                    try:
+                        locked_data = json.load(uploaded_lock)
+                        locked_picks = locked_data.get("singles", [])
+                        score_lookup = {str(m["event_id"]): m for m in day_matches}
+                        graded_rows = []
+                        w_cnt, l_cnt, p_cnt, tot_ret_l, tot_cost_l = 0, 0, 0, 0.0, 0.0
+                        for lp in locked_picks:
+                            m_live = score_lookup.get(str(lp.get("event_id")))
+                            eval_leg = dict(lp)
+                            if m_live:
+                                eval_leg["state"] = m_live.get("state", "pre")
+                                eval_leg["clock"] = m_live.get("clock", "")
+                                eval_leg["final_score"] = f"{m_live.get('home_score', '0')}-{m_live.get('away_score', '0')}" if m_live.get("state") in ("in", "post") else m_live.get("detail", "PRE")
+                                if m_live.get("state") in ("in", "post"):
+                                    try:
+                                        sm_l = cached_match_summary(m_live.get("league_slug", ""), m_live.get("event_id"))
+                                        eval_leg["ht_score"] = extract_ht_score_from_summary(sm_l, m_live)
+                                    except Exception:
+                                        eval_leg["ht_score"] = None
+                            else:
+                                eval_leg["state"] = "pre"
+                                eval_leg["final_score"] = "Εκτός τρέχουσας ημέρας"
+
+                            ev_l = evaluate_leg_outcome(eval_leg, stake_for_leg=flat_all_stake)
+                            if ev_l["status"] == "won":
+                                w_cnt += 1
+                                tot_cost_l += flat_all_stake
+                                tot_ret_l += flat_all_stake * float(lp.get("odd", 1.0))
+                                st_txt = f"✅ ΚΕΡΔΙΣΜΕΝΟ (+€{flat_all_stake * max(0.0, float(lp.get('odd', 1.0))-1.0):.2f})"
+                            elif ev_l["status"] == "lost":
+                                l_cnt += 1
+                                tot_cost_l += flat_all_stake
+                                st_txt = f"❌ ΧΑΜΕΝΟ (-€{flat_all_stake:.2f})"
+                            else:
+                                p_cnt += 1
+                                st_txt = "⏳ ΑΝΟΙΚΤΟ"
+
+                            graded_rows.append({
+                                "Αγώνας": lp.get("match"),
+                                "Κλειδωμένη Πρόταση": lp.get("pick_label"),
+                                "Κλειδωμένη Απόδοση": lp.get("odd"),
+                                "Τελικό Σκορ": eval_leg.get("final_score"),
+                                "Αποτέλεσμα": st_txt,
+                            })
+                        net_l = tot_ret_l - tot_cost_l
+                        roi_l = (net_l / tot_cost_l * 100.0) if tot_cost_l > 0 else 0.0
+                        st.success(f"🔒 Έλεγχος Κλειδωμένων ({locked_data.get('locked_at', '')}): **{w_cnt}W - {l_cnt}L - {p_cnt}P** | Καθαρό: **€{net_l:+.2f}** (ROI: **{roi_l:+.1f}%**)")
+                        st.dataframe(pd.DataFrame(graded_rows), use_container_width=True, hide_index=True)
+                    except Exception as e:
+                        st.error(f"Σφάλμα ανάγνωσης αρχείου κλειδώματος: {e}")
 
             st.divider()
             st.markdown("### 📈 Κομπιουτεράκι Κεφαλαίου & Προσεκτικού Compounding (Καθαρά Στρογγυλεμένα Ποσά)")
