@@ -94,6 +94,51 @@ st.markdown(
         display: inline-block; background: rgba(0, 245, 160, 0.14); color: #00F5A0;
         border: 1px solid #00F5A0; border-radius: 8px; padding: 3px 10px; font-weight: 800; font-size: 0.92rem;
     }
+    .pick-title-won {
+        color: #00F5A0 !important;
+        font-size: 1.05rem;
+        font-weight: 800;
+    }
+    .pick-title-lost {
+        color: #FF4D6D !important;
+        font-size: 1.05rem;
+        font-weight: 800;
+    }
+    .pick-title-pending {
+        color: #00D9F5 !important;
+        font-size: 1.05rem;
+        font-weight: 800;
+    }
+    .outcome-sub-won {
+        color: #00F5A0;
+        font-weight: 800;
+        font-size: 0.92rem;
+        margin-top: 4px;
+    }
+    .outcome-sub-lost {
+        color: #FF4D6D;
+        font-weight: 800;
+        font-size: 0.92rem;
+        margin-top: 4px;
+    }
+    .big-score-box {
+        background: #0B1422;
+        border: 1px solid #243854;
+        border-radius: 10px;
+        padding: 10px 16px;
+        margin: 8px 0 12px 0;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+    .big-score-item {
+        font-size: 1.25rem;
+        font-weight: 900;
+        letter-spacing: 0.4px;
+    }
+
     .odd-pill-lost {
         display: inline-block; background: rgba(255, 77, 109, 0.18); color: #FF4D6D;
         border: 1px solid #FF4D6D; border-radius: 8px; padding: 3px 10px; font-weight: 800; font-size: 0.92rem;
@@ -1050,6 +1095,13 @@ def analyze_single_match_deep(
     lam_h *= (1.0 + h_news["net_impact"] - (a_news["net_impact"] * 0.4))
     lam_a *= (1.0 + a_news["net_impact"] - (h_news["net_impact"] * 0.4))
 
+    ht_score_val = None
+    if m.get("state") in ("in", "post") and m.get("event_id"):
+        try:
+            sm_obj = cached_match_summary(m.get("league_slug", ""), m.get("event_id"))
+            ht_score_val = extract_ht_score_from_summary(sm_obj, m)
+        except Exception:
+            ht_score_val = None
     base_lam_h = round(((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.42, 2)
     base_lam_a = round(((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.15, 2)
     base_probs = simulate_match_monte_carlo(base_lam_h, base_lam_a, n_sims=2000, seed=11)
@@ -1122,6 +1174,7 @@ def analyze_single_match_deep(
                 "prob_pct": round(true_p * 100.0, 1),
                 "edge_pct": round(edge_pct, 1),
                 "conf_score": round(conf_score, 1),
+                "ht_score": ht_score_val,
                 "final_score": f"{m.get('home_score', '0')}-{m.get('away_score', '0')}" if m.get("state") in ("in", "post") else f"PRE ({m.get('detail', '')})",
                 "pre_xg": f"{base_lam_h:.2f}-{base_lam_a:.2f}",
                 "xg_pair": f"{probs['lam_h']:.2f}-{probs['lam_a']:.2f}",
@@ -1657,6 +1710,37 @@ def analyze_odds_events(events, stake_total=100.0):
     )
 
 
+
+def extract_ht_score_from_summary(summary_json, match_obj):
+    """Extract Half-Time score (e.g. '1 - 0') from ESPN summary/header/linescores if available."""
+    if not summary_json or not isinstance(summary_json, dict):
+        return None
+    header = summary_json.get("header", {})
+    comps = header.get("competitions", [])
+    if comps:
+        competitors = comps[0].get("competitors", [])
+        h_lines, a_lines = [], []
+        for c in competitors:
+            ha = c.get("homeAway", "")
+            lscores = c.get("linescores", [])
+            if lscores:
+                first_val = str(lscores[0].get("displayValue", "")).strip()
+                if first_val.isdigit():
+                    if ha == "home":
+                        h_lines.append(int(first_val))
+                    elif ha == "away":
+                        a_lines.append(int(first_val))
+        if h_lines and a_lines:
+            return f"{h_lines[0]} - {a_lines[0]}"
+
+    for ev in summary_json.get("keyEvents", []):
+        txt = str(ev.get("text", "") + " " + ev.get("shortText", "")).lower()
+        if "half" in txt or "ημίχρονο" in txt:
+            m_sc = re.search(r"\b(\d+)\s*[-–]\s*(\d+)\b", txt)
+            if m_sc:
+                return f"{m_sc.group(1)} - {m_sc.group(2)}"
+    return None
+
 # ==============================================================================
 # CACHED WRAPPERS & UI RENDERERS
 # ==============================================================================
@@ -1695,16 +1779,35 @@ def cached_venue_weather(venue_name, league_slug):
     return fetch_venue_weather(venue_name, league_slug)
 
 
-def evaluate_leg_outcome(leg):
+def evaluate_leg_outcome(leg, stake_for_leg=20.0):
     state = str(leg.get("state", "pre")).lower()
     raw_sc = str(leg.get("final_score", "")).strip()
     m_sc = re.match(r"^\s*(\d+)\s*-\s*(\d+)\s*$", raw_sc)
+    ht_sc = str(leg.get("ht_score", "")).strip() or None
+
     if not m_sc or state not in ("post", "in"):
-        return {"status": "pending", "ft_badge_html": "", "odd_class": "odd-pill"}
+        return {
+            "status": "pending",
+            "ft_badge_html": "",
+            "ht_ft_side_html": "",
+            "odd_class": "odd-pill",
+            "pick_class": "pick-title-pending",
+            "status_html": "",
+        }
 
     hs, as_ = int(m_sc.group(1)), int(m_sc.group(2))
+    ft_str = f"{hs}-{as_}"
+    ht_part = f"Ημίχρονο: <span style='color:#00D9F5; font-size:1.18rem;'>{ht_sc}</span> • " if ht_sc else ""
     tag = "FT" if state == "post" else f"LIVE {leg.get('clock', '')}".strip()
-    ft_html = f'<span class="ft-score-pill">{tag} Σκορ: {hs}-{as_}</span>'
+    ft_html = f'<span class="ft-score-pill">{tag} Σκορ: {ft_str}</span>'
+    ht_ft_side_html = (
+        f'<span style="margin-left:8px; font-size:1.12rem; font-weight:900; color:#F8FAFC;">'
+        f'{ht_part}Τελικό ({tag}): <span style="color:#00F5A0; font-size:1.18rem;">{ft_str}</span></span>'
+    )
+
+    odd_val = float(leg.get("odd", 1.0))
+    net_win_eur = stake_for_leg * max(0.0, odd_val - 1.0)
+    gross_ret_eur = stake_for_leg * odd_val
 
     code = leg.get("pick_code", "")
     if state == "post":
@@ -1743,10 +1846,19 @@ def evaluate_leg_outcome(leg):
         else:
             won = True
 
+        status = "won" if won else "lost"
+        status_html = (
+            f'<div class="outcome-sub-won">✅ ΚΕΡΔΙΣΜΕΝΟ +€{net_win_eur:.2f} (Επιστροφή €{gross_ret_eur:.2f} / ποντάρισμα €{stake_for_leg:.0f})</div>'
+            if won
+            else '<div class="outcome-sub-lost">❌ ΧΑΜΕΝΟ</div>'
+        )
         return {
-            "status": "won" if won else "lost",
+            "status": status,
             "ft_badge_html": ft_html,
+            "ht_ft_side_html": ht_ft_side_html,
             "odd_class": "odd-pill" if won else "odd-pill-lost",
+            "pick_class": "pick-title-won" if won else "pick-title-lost",
+            "status_html": status_html,
         }
     else:
         def_lost = False
@@ -1754,10 +1866,15 @@ def evaluate_leg_outcome(leg):
             def_lost = True
         elif code in ("U35",) and (hs + as_) > 3:
             def_lost = True
+        status = "lost" if def_lost else "pending"
+        status_html = '<div class="outcome-sub-lost">❌ ΧΑΜΕΝΟ</div>' if def_lost else ""
         return {
-            "status": "lost" if def_lost else "pending",
+            "status": status,
             "ft_badge_html": ft_html,
+            "ht_ft_side_html": ht_ft_side_html,
             "odd_class": "odd-pill-lost" if def_lost else "odd-pill",
+            "pick_class": "pick-title-lost" if def_lost else "pick-title-pending",
+            "status_html": status_html,
         }
 
 
@@ -1808,7 +1925,21 @@ def render_match_inspector_panel(rep, prefix="insp"):
 
     if m.get("state") in ("in", "post"):
         st_lbl = "ΤΕΛΙΚΟ ΑΠΟΤΕΛΕΣΜΑ (FT)" if m.get("state") == "post" else f"LIVE {m.get('clock', '')}"
-        st.success(f"⚽ **{st_lbl}:** {m['home_name']} **{m.get('home_score', '0')} - {m.get('away_score', '0')}** {m['away_name']}")
+        try:
+            sm_p = cached_match_summary(m.get("league_slug", ""), m.get("event_id"))
+            ht_found = extract_ht_score_from_summary(sm_p, m)
+        except Exception:
+            ht_found = None
+        ht_txt = f"Ημίχρονο: <span style='color:#00D9F5;'>{ht_found}</span> &nbsp;|&nbsp; " if ht_found else ""
+        st.markdown(
+            f"""
+            <div class="big-score-box">
+                <span class="big-score-item" style="color:#E2EFFA;">⚽ {st_lbl}: {m['home_name']} vs {m['away_name']}</span>
+                <span class="big-score-item">{ht_txt}Τελικό: <span style="color:#00F5A0;">{m.get('home_score', '0')} - {m.get('away_score', '0')}</span></span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     # Full Markets Table (1X2, HT, HT/FT, Goals, BTTS, Combos)
     if rep["markets"]:
@@ -1921,9 +2052,11 @@ def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", sug
         edge_color = "#00F5A0" if leg["edge_pct"] >= 0 else "#FBBF24"
         bar_cls = "bar-fill-green" if leg["edge_pct"] >= 0 else "bar-fill-amber"
         clean_reason = md_bold_to_html(leg["reason"])
-        ev_out = evaluate_leg_outcome(leg)
+        ev_out = evaluate_leg_outcome(leg, stake_for_leg=suggested_stake)
         odd_cls = ev_out["odd_class"]
+        pick_cls = ev_out["pick_class"]
         ft_side_html = f" {ev_out['ft_badge_html']}" if ev_out["ft_badge_html"] else ""
+        ht_ft_big = f"<div style='margin-top:6px;'>{ev_out['ht_ft_side_html']}</div>" if ev_out["ht_ft_side_html"] else ""
 
         st.markdown(
             f"""
@@ -1931,13 +2064,15 @@ def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", sug
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                     <span><b>#{idx} • {leg['match']}</b> <small style="color:#8EA4C0;">({leg['league']} • {leg['kickoff']})</small></span>
                     <span>
-                        <b style="color:#00D9F5; font-size:1rem;">{leg['pick_label']}</b> &nbsp;
+                        <span class="{pick_cls}">{leg['pick_label']}</span> &nbsp;
                         <span class="{odd_cls}">@ {leg['odd']:.2f}</span>{ft_side_html}
                         <span class="fair-pill">Stoiximan Est. {leg.get('stoiximan_odd', leg['odd'])}</span>
                         <span class="fair-pill">Fair {leg['fair_odd']}</span>
                         <small style="color:#8EA4C0;">({leg['odds_type']})</small>
                     </span>
                 </div>
+                {ht_ft_big}
+                {ev_out['status_html']}
                 <div style="margin-top:8px; font-size:0.84rem; color:#C4D4E4;">
                     🎯 Πιθανότητα Μοντέλου: <b style="color:#00F5A0;">{leg['prob_pct']}%</b> |
                     Σκορ: <b>{leg.get('final_score', leg['kickoff'])}</b> |
@@ -2150,7 +2285,12 @@ with tab1:
                         "Λίγκα": s["league"], "Αγώνας": s["match"], "Σκορ / Ώρα": s.get("final_score", s["kickoff"]),
                         "xG Πριν": s.get("pre_xg", "-"), "MC xG": s.get("xg_pair", "-"),
                         "Πρόταση": s["pick_label"],
-                        "Απόδοση": f"❌ {s['odd']:.2f}" if evaluate_leg_outcome(s)["status"] == "lost" else (f"✅ {s['odd']:.2f}" if evaluate_leg_outcome(s)["status"] == "won" else f"{s['odd']:.2f}"),
+                        "Αποτέλεσμα": (
+                            f"❌ ΧΑΜΕΝΟ"
+                            if evaluate_leg_outcome(s, daily_unit)["status"] == "lost"
+                            else (f"✅ ΚΕΡΔΙΣΜΕΝΟ (+€{daily_unit * max(0.0, s['odd']-1.0):.2f})" if evaluate_leg_outcome(s, daily_unit)["status"] == "won" else "⏳ ΑΝΟΙΚΤΟ")
+                        ),
+                        "Απόδοση": f"❌ {s['odd']:.2f}" if evaluate_leg_outcome(s, daily_unit)["status"] == "lost" else (f"✅ {s['odd']:.2f}" if evaluate_leg_outcome(s, daily_unit)["status"] == "won" else f"{s['odd']:.2f}"),
                         "FT / Live Σκορ": s.get("final_score", s["kickoff"]),
                         "Stoiximan Est.": s.get("stoiximan_odd", s["odd"]), "Τύπος": s["odds_type"],
                         "Fair Odd": s["fair_odd"], "Πιθανότητα %": s["prob_pct"], "Edge %": s["edge_pct"],
