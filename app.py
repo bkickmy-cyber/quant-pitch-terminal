@@ -37,22 +37,6 @@ st.markdown(
     .terminal-title { font-size: 1.65rem; font-weight: 800; letter-spacing: 0.4px; color: #FFFFFF; margin: 0; }
     .terminal-sub { color: #94AAC6; font-size: 0.9rem; margin-top: 4px; }
 
-    .sniper-card {
-        background: #0A1220;
-        border: 1px solid #1D314D;
-        border-left: 4px solid #00F5A0;
-        border-radius: 12px;
-        padding: 14px 18px;
-        margin-bottom: 12px;
-    }
-    .sniper-card-lost {
-        background: #160D14;
-        border: 1px solid #4A1C2A;
-        border-left: 4px solid #FF4D6D;
-        border-radius: 12px;
-        padding: 14px 18px;
-        margin-bottom: 12px;
-    }
     .double-box {
         background: linear-gradient(135deg, #091E26 0%, #0A1525 100%);
         border: 1.5px solid #00D9F5;
@@ -138,6 +122,8 @@ FD_LEAGUES = {
     "🇹🇷 Super Lig (T1)": "T1",
     "🇧🇪 Jupiler Pro League (B1)": "B1",
 }
+
+FD_SEASONS = ["2627", "2526", "2425", "2324", "2223", "2122", "2021"]
 
 ODDS_API_SPORTS = {
     "🇬🇷 Super League Greece": "soccer_greece_super_league",
@@ -342,9 +328,25 @@ def load_fd_csv(season_code, league_code):
         df = df.dropna(subset=["HomeTeam", "AwayTeam", "FTHG", "FTAG", "FTR"]).copy()
         df["DateParsed"] = pd.to_datetime(df["Date"], dayfirst=True, errors="coerce")
         df = df.dropna(subset=["DateParsed"]).sort_values("DateParsed").reset_index(drop=True)
+        df["SeasonCode"] = season_code
+        df["LeagueCode"] = league_code
         return df
     except Exception:
         return None
+
+
+def load_fd_multi_season(seasons_tuple, league_code):
+    frames = []
+    # Sort chronologically oldest -> newest
+    for sc in sorted(list(seasons_tuple)):
+        d = cached_fd_csv(sc, league_code)
+        if d is not None and not d.empty:
+            frames.append(d)
+    if not frames:
+        return None
+    out = pd.concat(frames, ignore_index=True)
+    out = out.sort_values("DateParsed").reset_index(drop=True)
+    return out
 
 
 def fetch_odds_api(api_key, sport_key, markets="h2h,totals", regions="eu,uk"):
@@ -529,10 +531,6 @@ def derive_double_chance_odd(odd_a, odd_b, vig=0.95):
 # 1. TRADING DOUBLES (1.40 - 1.95) & EXPONENTIAL COMPOUNDING ENGINE
 # ==============================================================================
 def build_trading_doubles_slate(matches, standings_map, min_leg_prob=74.0, min_dbl_odd=1.40, max_dbl_odd=1.95, max_doubles=2):
-    """
-    Finds high-probability legs (1X, X2, O15, U35) and pairs them strictly into
-    1.40 – 1.95 Trading Doubles (each match used at most once).
-    """
     legs = []
     for m in matches:
         st_dict = standings_map.get(m["league_slug"], {})
@@ -616,7 +614,6 @@ def build_trading_doubles_slate(matches, standings_map, min_leg_prob=74.0, min_d
 
     legs.sort(key=lambda x: (x["prob_pct"], x["odd"]), reverse=True)
 
-    # Pair unique matches into strict 1.40 - 1.95 Doubles (highest combined probability first)
     doubles = []
     used_ids = set()
     for i in range(len(legs)):
@@ -659,19 +656,11 @@ def build_trading_doubles_slate(matches, standings_map, min_leg_prob=74.0, min_d
 
 
 def build_exponential_compounding_roadmap(start_bankroll, risk_pct=4.0, avg_double_odd=1.65, win_rate_pct=66.0):
-    """
-    Trading-style exponential compounding calculator:
-    Shows expected growth & clean rounded stake at 10, 25, 50, 100, 150, 200 trades,
-    PLUS the breakeven win rate needed at avg_double_odd.
-    """
     w = float(win_rate_pct) / 100.0
     o = float(avg_double_odd)
     f = float(risk_pct) / 100.0
     breakeven_wr = (1.0 / o) * 100.0
     ev_per_trade_pct = ((w * o) - 1.0) * 100.0
-
-    # Geometric growth factor per trade (Kelly-style log growth)
-    # G = (1 + f*(o - 1))^w * (1 - f)^(1 - w)
     g_factor = ((1.0 + f * (o - 1.0)) ** w) * ((1.0 - f) ** (1.0 - w))
 
     milestones = [10, 25, 50, 100, 150, 200]
@@ -768,7 +757,7 @@ def scan_pinnacle_sharp_value(events, min_ev_pct=2.0, max_picks=5):
 
 
 # ==============================================================================
-# 3. STRICT POINT-IN-TIME BACKTESTER (1.40-1.95 DOUBLES TRADING + SINGLES)
+# 3. STRICT POINT-IN-TIME MULTI-SEASON / MULTI-LEAGUE BACKTESTER (0% LOOK-AHEAD)
 # ==============================================================================
 def run_strict_pit_backtest(
     df,
@@ -786,14 +775,17 @@ def run_strict_pit_backtest(
     end_date=None,
 ):
     """
-    100% Zero Look-Ahead Point-in-Time Backtester with Trading-Style Account Management:
-    - Rolling Elo + Home-only/Away-only splits + Shots on Target (HST/AST) + Pinnacle Steam.
-    - Exponential compounding with clean rounded stakes & optional Drawdown Brake (cuts risk in half if DD > 10%).
-    - In Doubles mode, pairs consecutive qualifying legs into strict 1.40–1.95 Doubles.
+    100% Zero Look-Ahead Point-in-Time Backtester supporting single-league OR
+    multi-league / multi-season chronological DataFrames:
+    - Maintains separate Elo & Home/Away splits per (LeagueCode, Team) so multi-league
+      portfolios never mix league baselines, with gentle mean-reversion between seasons.
+    - Predicts STRICTLY before each match; updates stats & Elo ONLY after match is graded.
     """
+    df = df.sort_values("DateParsed").reset_index(drop=True)
     elo = {}
     team_hist = {}
-    league_hg, league_ag = [], []
+    league_goals = {}
+    last_season_seen = {}
 
     bankroll = float(initial_bankroll)
     peak = bankroll
@@ -805,13 +797,14 @@ def run_strict_pit_backtest(
     s_dt = pd.to_datetime(start_date) if start_date is not None else df["DateParsed"].min()
     e_dt = pd.to_datetime(end_date) if end_date is not None else df["DateParsed"].max()
 
-    def get_rec(t):
-        if t not in team_hist:
-            team_hist[t] = {
+    def get_rec(lg, t):
+        key = (lg, t)
+        if key not in team_hist:
+            team_hist[key] = {
                 "h_gf": [], "h_ga": [], "h_sot": [], "h_games": 0,
                 "a_gf": [], "a_ga": [], "a_sot": [], "a_games": 0,
             }
-        return team_hist[t]
+        return team_hist[key]
 
     col_map = {
         "Bet365": ("B365H", "B365D", "B365A"),
@@ -820,21 +813,32 @@ def run_strict_pit_backtest(
     }[odds_source]
 
     for _, row in df.iterrows():
+        lg = str(row.get("LeagueCode", "L1"))
+        sc = str(row.get("SeasonCode", "S1"))
+
+        # Gentle Elo mean-reversion at new season boundary (keeps continuity without overfitting)
+        if lg in last_season_seen and last_season_seen[lg] != sc:
+            for (k_lg, k_t), val in list(elo.items()):
+                if k_lg == lg:
+                    elo[(k_lg, k_t)] = 1500.0 + (val - 1500.0) * 0.75
+        last_season_seen[lg] = sc
+
         ht, at = row["HomeTeam"], row["AwayTeam"]
-        h_rec, a_rec = get_rec(ht), get_rec(at)
-        elo_h = elo.get(ht, 1500.0)
-        elo_a = elo.get(at, 1500.0)
+        h_rec, a_rec = get_rec(lg, ht), get_rec(lg, at)
+        elo_h = elo.get((lg, ht), 1500.0)
+        elo_a = elo.get((lg, at), 1500.0)
         dt_cur = row["DateParsed"]
+        lg_hist = league_goals.setdefault(lg, {"hg": [], "ag": []})
 
         if (
             h_rec["h_games"] >= 4
             and a_rec["a_games"] >= 4
-            and len(league_hg) >= 25
+            and len(lg_hist["hg"]) >= 25
             and s_dt <= dt_cur <= e_dt
             and bankroll >= 5.0
         ):
-            avg_hg = float(np.mean(league_hg[-120:]))
-            avg_ag = float(np.mean(league_ag[-120:]))
+            avg_hg = float(np.mean(lg_hist["hg"][-120:]))
+            avg_ag = float(np.mean(lg_hist["ag"][-120:]))
 
             def sm(arr, prior, k=3.0):
                 rec = arr[-8:]
@@ -879,13 +883,11 @@ def run_strict_pit_backtest(
                         if ov > 1.03:
                             steam[side_k] = (ov - cv) / ov
 
-                # Calculate trading stake with exponential compounding & optional Drawdown Brake
                 cur_dd = (peak - bankroll) / peak if peak > 0 else 0.0
                 eff_risk = (risk_pct * 0.5) if (drawdown_brake and cur_dd >= 0.10) else risk_pct
                 bet_stake = min(smart_round_stake(bankroll * (eff_risk / 100.0)), bankroll)
 
                 if strategy_mode.startswith("📈"):
-                    # Collect high-probability 1X / X2 leg and pair into 1.40 - 1.95 Double
                     leg_cand = None
                     if probs["1X"] >= min_prob_leg and dc_1x and 1.12 <= dc_1x <= 1.55 and oh <= 2.55 and elo_diff >= 30:
                         leg_cand = {
@@ -924,7 +926,6 @@ def run_strict_pit_backtest(
                                 eq_curve.append({"Date": dt_cur, "Bankroll": round(bankroll, 2)})
                                 pending_leg = None
                             else:
-                                # Replace pending_leg with newer leg to keep searching for clean 1.40–1.95 pair
                                 pending_leg = leg_cand
 
                 elif strategy_mode.startswith("🦈"):
@@ -991,13 +992,13 @@ def run_strict_pit_backtest(
             h_rec["h_sot"].append(float(row["HST"]))
         if "AST" in df.columns and pd.notna(row.get("AST")):
             a_rec["a_sot"].append(float(row["AST"]))
-        league_hg.append(hg); league_ag.append(ag)
+        lg_hist["hg"].append(hg); lg_hist["ag"].append(ag)
 
         exp_h = 1.0 / (1.0 + 10.0 ** (-(elo_h + 65.0 - elo_a) / 400.0))
         act_h = 1.0 if hg > ag else (0.5 if hg == ag else 0.0)
         k_elo = 20.0 * (math.log(abs(hg - ag) + 1.0) + 1.0)
-        elo[ht] = elo_h + k_elo * (act_h - exp_h)
-        elo[at] = elo_a + k_elo * ((1.0 - act_h) - (1.0 - exp_h))
+        elo[(lg, ht)] = elo_h + k_elo * (act_h - exp_h)
+        elo[(lg, at)] = elo_a + k_elo * ((1.0 - act_h) - (1.0 - exp_h))
 
     t_df = pd.DataFrame(trades)
     eq_df = pd.DataFrame(eq_curve)
@@ -1027,14 +1028,14 @@ def run_strict_pit_backtest(
 
 
 # ==============================================================================
-# SIDEBAR — TRADING ACCOUNT CONTROLS
+# SIDEBAR — TRADING ACCOUNT CONTROLS (ALL UNIQUE KEYS)
 # ==============================================================================
 with st.sidebar:
     st.markdown("## 📈 QUANT PITCH TRADING")
-    st.caption("Δυάδες 1.40–1.95 • Διαχείριση Λογαριασμού • Εκθετικό Compounding")
+    st.caption("Δυάδες 1.40–1.95 • 0% Look-Ahead • Εκθετικό Compounding")
     st.divider()
 
-    coupon_date = st.date_input("📅 Ημερομηνία Κουπονιού", value=datetime.now())
+    coupon_date = st.date_input("📅 Ημερομηνία Κουπονιού", value=datetime.now(), key="sb_coupon_date")
     active_leagues = st.multiselect(
         "Ενεργά Πρωταθλήματα:",
         options=list(ESPN_LEAGUES.keys()),
@@ -1051,13 +1052,14 @@ with st.sidebar:
             "🇳🇱 Eredivisie",
             "🇵🇹 Liga Portugal",
         ],
+        key="sb_active_leagues",
     )
 
     st.divider()
     st.markdown("### 💼 Διαχείριση Λογαριασμού (Trading Rules)")
-    user_bankroll = st.number_input("Τρέχον Κεφάλαιο Λογαριασμού (€)", min_value=20.0, max_value=100000.0, value=500.0, step=50.0)
-    risk_per_trade = st.slider("Ρίσκο ανά Δυάδα / Trade (% Κεφαλαίου)", min_value=1.0, max_value=8.0, value=3.5, step=0.5)
-    dd_brake_on = st.checkbox("🛡️ Drawdown Brake (Μισό ρίσκο αν DD ≥ 10%)", value=True)
+    user_bankroll = st.number_input("Τρέχον Κεφάλαιο Λογαριασμού (€)", min_value=20.0, max_value=100000.0, value=500.0, step=50.0, key="sb_bankroll")
+    risk_per_trade = st.slider("Ρίσκο ανά Δυάδα / Trade (% Κεφαλαίου)", min_value=1.0, max_value=8.0, value=3.5, step=0.5, key="sb_risk_pct")
+    dd_brake_on = st.checkbox("🛡️ Drawdown Brake (Μισό ρίσκο αν DD ≥ 10%)", value=True, key="sb_dd_brake")
 
     rec_trade_stake = smart_round_stake(user_bankroll * (risk_per_trade / 100.0))
     st.success(f"🎯 Ποντάρισμα Επόμενης Δυάδας: **€{rec_trade_stake:.0f}** (Καθαρό στρογγυλεμένο ποσό)")
@@ -1067,6 +1069,7 @@ with st.sidebar:
         "The Odds API Key (Δωρεάν • για Pinnacle Sharp)",
         type="password",
         help="Δωρεάν στο the-odds-api.com (500 requests/μήνα).",
+        key="sb_odds_api_key",
     )
 
 # ==============================================================================
@@ -1076,7 +1079,7 @@ st.markdown(
     """
 <div class="terminal-header">
     <p class="terminal-title">📈 QUANT PITCH // 1.40–1.95 DOUBLES TRADING & COMPOUNDING TERMINAL</p>
-    <p class="terminal-sub">🎯 Δυάδες 1.40–1.95 (Trading Mode) • 🦈 Sharp Pinnacle +EV • 📊 Point-in-Time Exponential Backtest & League Audit</p>
+    <p class="terminal-sub">🎯 Δυάδες 1.40–1.95 (0% Look-Ahead) • 🦈 Sharp Pinnacle +EV • 📊 Multi-Season Point-in-Time Exponential Backtest</p>
 </div>
 """,
     unsafe_allow_html=True,
@@ -1086,7 +1089,7 @@ tab1, tab2, tab3 = st.tabs(
     [
         "🎯 Δυάδες 1.40–1.95 & Εκθετικό Compounding",
         "🦈 Sharp Pinnacle +EV (Μονά)",
-        "📊 Point-in-Time Backtest (Δυάδες & Πρωταθλήματα)",
+        "📊 Point-in-Time Backtest (Πολλές Σεζόν & Πορτφόλιο)",
     ]
 )
 
@@ -1102,12 +1105,12 @@ with st.spinner("Φόρτωση αγώνων & βαθμολογιών..."):
 # ==============================================================================
 with tab1:
     st.subheader(f"🎯 Καθαρές Δυάδες Trading (1.40 – 1.95) — {coupon_date.strftime('%d/%m/%Y')}")
-    st.caption("Συνδυάζει **μόνο τα 2–4 ασφαλέστερα mismatches** σε δυάδες αυστηρά στο **1.40–1.95** με διαχείριση λογαριασμού σαν prop trading (σταθερό % ρίσκου, καθαρά ποσά, drawdown brake).")
+    st.caption("Συνδυάζει **μόνο τα 2–4 ασφαλέστερα mismatches** σε δυάδες αυστηρά στο **1.40–1.95** με διαχείριση λογαριασμού σαν prop trading (0% look-ahead).")
 
     c_f1, c_f2, c_f3 = st.columns(3)
-    min_leg_p = c_f1.slider("Ελάχιστη Πιθανότητα ανά Ματς (%)", 70, 84, 75)
-    max_dbls = c_f2.slider("Μέγιστες Δυάδες Ημέρας (Risk Cap)", 1, 3, 2)
-    odd_band = c_f3.slider("Εύρος Απόδοσης Δυάδας", 1.35, 2.10, (1.40, 1.95), step=0.05)
+    min_leg_p = c_f1.slider("Ελάχιστη Πιθανότητα ανά Ματς (%)", 70, 84, 75, key="t1_min_leg_p")
+    max_dbls = c_f2.slider("Μέγιστες Δυάδες Ημέρας (Risk Cap)", 1, 3, 2, key="t1_max_dbls")
+    odd_band = c_f3.slider("Εύρος Απόδοσης Δυάδας", 1.35, 2.10, (1.40, 1.95), step=0.05, key="t1_odd_band")
 
     doubles, all_legs = build_trading_doubles_slate(
         day_matches,
@@ -1165,7 +1168,6 @@ with tab1:
                 unsafe_allow_html=True,
             )
 
-        # Pre-Match Snapshot Lock for Doubles
         lk1, lk2 = st.columns(2)
         with lk1:
             snap = {"locked_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "date": date_str, "stake": rec_trade_stake, "doubles": doubles}
@@ -1175,17 +1177,17 @@ with tab1:
                 file_name=f"trading_doubles_{date_str}.json",
                 mime="application/json",
                 use_container_width=True,
+                key="t1_lock_dl",
             )
         with lk2:
-            up = st.file_uploader("📂 Φόρτωσε Κλειδωμένες Δυάδες (.json) για Έλεγχο", type=["json"])
+            up = st.file_uploader("📂 Φόρτωσε Κλειδωμένες Δυάδες (.json) για Έλεγχο", type=["json"], key="t1_lock_up")
             if up is not None:
                 try:
                     ld = json.load(up)
                     sc_map = {str(m["event_id"]): m for m in day_matches}
                     g_rows = []
                     for idx_d, d_it in enumerate(ld.get("doubles", []), start=1):
-                        sts = []
-                        desc = []
+                        sts, desc = [], []
                         for lg in d_it.get("legs", []):
                             ml = sc_map.get(str(lg["event_id"]))
                             sc_now = f"{ml['home_score']}-{ml['away_score']}" if (ml and ml["state"] in ("in", "post")) else "PRE"
@@ -1197,14 +1199,11 @@ with tab1:
                 except Exception as e:
                     st.error(f"Σφάλμα: {e}")
 
-    # ---- EXPONENTIAL COMPOUNDING TRADING ROADMAP ----
     st.divider()
     st.markdown("### 📈 Πλάνο Εκθετικού Compounding (Διαχείριση Λογαριασμού σαν Trading)")
-    st.caption("Κάθε φορά που ανεβαίνει ο λογαριασμός σου, το ποντάρισμα προσαρμόζεται **εκθετικά** (% του τρέχοντος κεφαλαίου) σε καθαρά στρογγυλεμένα ποσά — και αν πέσεις σε drawdown, μικραίνει αυτόματα για να μην καείς ποτέ.")
-
     ec1, ec2 = st.columns(2)
-    sim_avg_odd = ec1.slider("Μέση Απόδοση Δυάδας", 1.40, 1.95, 1.65, step=0.05)
-    sim_wr = ec2.slider("Στόχος Win Rate Δυάδων (%)", 55, 78, 66)
+    sim_avg_odd = ec1.slider("Μέση Απόδοση Δυάδας", 1.40, 1.95, 1.65, step=0.05, key="t1_sim_avg_odd")
+    sim_wr = ec2.slider("Στόχος Win Rate Δυάδων (%)", 55, 78, 66, key="t1_sim_wr")
 
     comp_map = build_exponential_compounding_roadmap(
         start_bankroll=user_bankroll,
@@ -1213,12 +1212,12 @@ with tab1:
         win_rate_pct=sim_wr,
     )
     rm1, rm2, rm3 = st.columns(3)
-    rm1.metric("Breakeven Win Rate (για 0% ζημιά)", f"{comp_map['breakeven_wr']}%")
+    rm1.metric("Breakeven Win Rate (0% ζημιά)", f"{comp_map['breakeven_wr']}%")
     rm2.metric("Αναμενόμενο +EV ανά Δυάδα", f"{comp_map['ev_per_trade_pct']:+.2f}%")
     rm3.metric("Καθαρό Ποντάρισμα Τώρα", f"€{rec_trade_stake:.0f}")
 
     if comp_map["ev_per_trade_pct"] <= 0:
-        st.warning(f"⚠️ Με μέση απόδοση **{sim_avg_odd:.2f}**, χρειάζεσαι πάνω από **{comp_map['breakeven_wr']}%** επιτυχία στις δυάδες για να δουλέψει το εκθετικό compounding!")
+        st.warning(f"⚠️ Με μέση απόδοση **{sim_avg_odd:.2f}**, χρειάζεσαι πάνω από **{comp_map['breakeven_wr']}%** επιτυχία για εκθετική άνοδο!")
     st.dataframe(comp_map["roadmap_df"], use_container_width=True, hide_index=True)
 
 
@@ -1230,9 +1229,9 @@ with tab2:
     st.caption("Συγκρίνει την de-vigged πραγματική πιθανότητα της **Pinnacle** με τους soft bookmakers και βγάζει μόνο καθαρά **+EV** μονά.")
 
     c1, c2, c3 = st.columns([2, 1, 1])
-    sharp_league = c1.selectbox("Πρωτάθλημα για Pinnacle Scan:", list(ODDS_API_SPORTS.keys()))
-    min_ev_live = c2.slider("Ελάχιστο +EV (%)", 1.0, 8.0, 2.5, step=0.5)
-    run_sharp = c3.button("🚀 Σκάναρε Pinnacle +EV", type="primary", use_container_width=True)
+    sharp_league = c1.selectbox("Πρωτάθλημα για Pinnacle Scan:", list(ODDS_API_SPORTS.keys()), key="t2_sharp_league")
+    min_ev_live = c2.slider("Ελάχιστο +EV (%)", 1.0, 8.0, 2.5, step=0.5, key="t2_min_ev")
+    run_sharp = c3.button("🚀 Σκάναρε Pinnacle +EV", type="primary", use_container_width=True, key="t2_run_sharp")
 
     if run_sharp:
         if not odds_api_key:
@@ -1253,11 +1252,11 @@ with tab2:
 
 
 # ==============================================================================
-# TAB 3: STRICT POINT-IN-TIME BACKTEST (1.40-1.95 DOUBLES + LEAGUE AUDIT)
+# TAB 3: STRICT POINT-IN-TIME MULTI-SEASON / PORTFOLIO BACKTEST (0% LOOK-AHEAD)
 # ==============================================================================
 with tab3:
-    st.subheader("📊 Point-in-Time Backtest — Δυάδες 1.40–1.95 με Εκθετικό Compounding (0% Look-Ahead)")
-    st.caption("Ελέγχει **πραγματικά** αν οι δυάδες 1.40–1.95 με Elo + Εντός/Εκτός + Σουτ (`HST`/`AST`) & Drawdown Brake φέρνουν εκθετική καμπύλη κεφαλαίου πάνω σε πραγματικές ιστορικές αποδόσεις.")
+    st.subheader("📊 Point-in-Time Backtest — Εκθετικό Κεφάλαιο σε Πολλές Σεζόν & Πρωταθλήματα (0% Look-Ahead)")
+    st.caption("100% χρονολογικό (κάθε πρόβλεψη βγαίνει **αυστηρά πριν** τη σέντρα με Elo, Εντός/Εκτός, Σουτ `HST`/`AST` & πραγματικές αποδόσεις). Επίλεξε **πολλές σεζόν μαζί** (έως 7 χρόνια!) και **αρχικό κεφάλαιο** για αληθινό εκθετικό backtest.")
 
     b1, b2, b3, b4 = st.columns(4)
     bt_strat = b1.selectbox(
@@ -1267,112 +1266,139 @@ with tab3:
             "🦈 Elo + Home/Away + Shots Value (1X2 Singles)",
             "🔥 Hybrid: Elo + Sharp Pinnacle Steam",
         ],
+        key="t3_bt_strat",
     )
-    bt_league = b2.selectbox("Πρωτάθλημα:", list(FD_LEAGUES.keys()))
-    bt_season = b3.selectbox("Σεζόν:", ["2526", "2425", "2324", "2223"], index=0)
-    bt_book = b4.selectbox("Αληθινές Αποδόσεις:", ["Bet365", "Market Max", "Pinnacle Opening"])
+    bt_leagues_sel = b2.multiselect(
+        "Πρωταθλήματα Backtest (1 ή Πορτφόλιο):",
+        options=list(FD_LEAGUES.keys()),
+        default=["🏴󠁧󠁢󠁥󠁮󠁧󠁿 Premier League (E0)", "🇪🇸 La Liga (SP1)", "🇩🇪 Bundesliga (D1)", "🇳🇱 Eredivisie (N1)"],
+        key="t3_bt_leagues",
+    )
+    bt_seasons_sel = b3.multiselect(
+        "Σεζόν (Πολλές Χρονιές Μαζί):",
+        options=FD_SEASONS,
+        default=["2526", "2425", "2324", "2223"],
+        key="t3_bt_seasons",
+    )
+    bt_book = b4.selectbox("Αληθινές Αποδόσεις:", ["Bet365", "Market Max", "Pinnacle Opening"], key="t3_bt_book")
 
-    p1, p2, p3, p4 = st.columns(4)
-    bt_min_prob = p1.slider("Ελάχ. Πιθανότητα Ματς (%)", 70, 84, 74)
-    bt_min_edge = p2.slider("Value Min Edge (%)", 2, 15, 6)
-    bt_min_steam = p3.slider("Pinnacle Steam Drop (%)", 2, 15, 5)
-    bt_odd_rng = p4.slider("Εύρος Απόδοσης Δυάδας", 1.35, 2.10, (1.40, 1.95), step=0.05)
+    k_c1, k_c2, k_c3, k_c4 = st.columns(4)
+    bt_init_cap = k_c1.number_input("Αρχικό Κεφάλαιο Backtest (€)", min_value=50.0, max_value=100000.0, value=float(user_bankroll), step=50.0, key="t3_init_cap")
+    bt_risk_pct = k_c2.slider("Ρίσκο ανά Trade (% Κεφαλαίου)", 1.0, 8.0, float(risk_per_trade), step=0.5, key="t3_risk_pct")
+    bt_dd_brake = k_c3.checkbox("🛡️ Drawdown Brake (DD ≥ 10% → μισό ρίσκο)", value=bool(dd_brake_on), key="t3_dd_brake")
+    bt_odd_rng = k_c4.slider("Εύρος Απόδοσης Δυάδας (Backtest)", 1.35, 2.10, (1.40, 1.95), step=0.05, key="t3_bt_odd_rng")
 
-    d1, d2 = st.columns(2)
-    bt_start = d1.date_input("Από Ημερομηνία", value=datetime(2024, 8, 1))
-    bt_end = d2.date_input("Έως Ημερομηνία", value=datetime.now())
+    p1, p2, p3, p4, p5 = st.columns(5)
+    bt_min_prob = p1.slider("Ελάχ. Πιθανότητα Ματς (%)", 70, 84, 74, key="t3_bt_min_prob")
+    bt_min_edge = p2.slider("Value Min Edge (%)", 2, 15, 6, key="t3_bt_min_edge")
+    bt_min_steam = p3.slider("Pinnacle Steam Drop (%)", 2, 15, 5, key="t3_bt_min_steam")
+    bt_start = p4.date_input("Από Ημερομηνία", value=datetime(2020, 8, 1), key="t3_bt_start")
+    bt_end = p5.date_input("Έως Ημερομηνία", value=datetime.now(), key="t3_bt_end")
 
     col_run1, col_run2 = st.columns(2)
-    run_single_bt = col_run1.button("⚡ Τρέξε Backtest Πρωταθλήματος", type="primary", use_container_width=True)
-    run_audit_bt = col_run2.button("🏆 Έλεγχος Όλων των Πρωταθλημάτων (Ποια να Κρατήσεις)", use_container_width=True)
+    run_port_bt = col_run1.button("⚡ Τρέξε Εκθετικό Backtest (Επιλεγμένα Πρωταθλήματα & Σεζόν)", type="primary", use_container_width=True, key="t3_run_port")
+    run_audit_bt = col_run2.button("🏆 Έλεγχος Κάθε Πρωταθλήματος Ξεχωριστά (Ποια να Κρατήσεις)", use_container_width=True, key="t3_run_audit")
 
-    if run_single_bt:
-        with st.spinner("Τρέχω χρονολογικό Point-in-Time Backtest..."):
-            df_h = cached_fd_csv(bt_season, FD_LEAGUES[bt_league])
-            if df_h is None or df_h.empty:
-                st.error(f"Δεν βρέθηκε CSV για {bt_league} σεζόν {bt_season}. Δοκίμασε σεζόν 2425 ή 2324.")
-            else:
-                t_df, eq_df, met = run_strict_pit_backtest(
-                    df_h,
-                    strategy_mode=bt_strat,
-                    min_prob_leg=bt_min_prob / 100.0,
-                    min_dbl_odd=float(bt_odd_rng[0]),
-                    max_dbl_odd=float(bt_odd_rng[1]),
-                    min_edge=bt_min_edge / 100.0,
-                    min_steam_drop=bt_min_steam / 100.0,
-                    odds_source=bt_book,
-                    initial_bankroll=user_bankroll,
-                    risk_pct=risk_per_trade,
-                    drawdown_brake=dd_brake_on,
-                    start_date=bt_start,
-                    end_date=bt_end,
-                )
-                if t_df.empty:
-                    st.warning("Δεν βρέθηκαν αρκετές δυάδες/trades με αυτά τα φίλτρα σε αυτή την περίοδο.")
+    if run_port_bt:
+        if not bt_leagues_sel or not bt_seasons_sel:
+            st.warning("Διάλεξε τουλάχιστον 1 πρωτάθλημα και 1 σεζόν.")
+        else:
+            with st.spinner("Φορτώνω ιστορικές σεζόν & τρέχω χρονολογικό 0% Look-Ahead Backtest..."):
+                frames = []
+                for lbl in bt_leagues_sel:
+                    df_lg = load_fd_multi_season(tuple(bt_seasons_sel), FD_LEAGUES[lbl])
+                    if df_lg is not None and not df_lg.empty:
+                        frames.append(df_lg)
+                if not frames:
+                    st.error("Δεν βρέθηκαν ιστορικά δεδομένα για τις επιλεγμένες σεζόν/πρωταθλήματα.")
                 else:
-                    m1, m2, m3, m4, m5, m6 = st.columns(6)
-                    m1.metric("Trades", f"{met['bets']} ({met['wins']}W-{met['losses']}L)")
-                    m2.metric("Win Rate", f"{met['win_rate']}%")
-                    m3.metric("Καθαρό Κέρδος", f"€{met['net_pnl']:+.2f}")
-                    m4.metric("ROI", f"{met['roi']:+.2f}%")
-                    m5.metric("Profit Factor", f"{met['pf']:.2f}")
-                    m6.metric("Max Drawdown", f"-{met['max_dd']}%")
+                    df_combined = pd.concat(frames, ignore_index=True).sort_values("DateParsed").reset_index(drop=True)
+                    t_df, eq_df, met = run_strict_pit_backtest(
+                        df_combined,
+                        strategy_mode=bt_strat,
+                        min_prob_leg=bt_min_prob / 100.0,
+                        min_dbl_odd=float(bt_odd_rng[0]),
+                        max_dbl_odd=float(bt_odd_rng[1]),
+                        min_edge=bt_min_edge / 100.0,
+                        min_steam_drop=bt_min_steam / 100.0,
+                        odds_source=bt_book,
+                        initial_bankroll=bt_init_cap,
+                        risk_pct=bt_risk_pct,
+                        drawdown_brake=bt_dd_brake,
+                        start_date=bt_start,
+                        end_date=bt_end,
+                    )
+                    if t_df.empty:
+                        st.warning("Δεν βρέθηκαν αρκετές δυάδες/trades με αυτά τα φίλτρα. Δοκίμασε να χαμηλώσεις λίγο το Ελάχ. Πιθανότητα Ματς (π.χ. 72%).")
+                    else:
+                        growth_pct = ((met["final_bank"] / bt_init_cap) - 1.0) * 100.0
+                        m1, m2, m3, m4, m5, m6 = st.columns(6)
+                        m1.metric("Σύνολο Trades", f"{met['bets']} ({met['wins']}W-{met['losses']}L)")
+                        m2.metric("Win Rate", f"{met['win_rate']}%")
+                        m3.metric("Τελικό Κεφάλαιο", f"€{met['final_bank']:,.2f}", f"{growth_pct:+.1f}%")
+                        m4.metric("ROI", f"{met['roi']:+.2f}%")
+                        m5.metric("Profit Factor", f"{met['pf']:.2f}")
+                        m6.metric("Max Drawdown", f"-{met['max_dd']}%")
 
-                    fig = go.Figure()
-                    fig.add_trace(
-                        go.Scatter(
-                            x=eq_df["Date"], y=eq_df["Bankroll"], mode="lines", name="Account Equity €",
-                            line=dict(color="#00F5A0" if met["net_pnl"] >= 0 else "#FF4D6D", width=2.5),
-                            fill="tozeroy",
-                            fillcolor="rgba(0,245,160,0.08)" if met["net_pnl"] >= 0 else "rgba(255,77,109,0.08)",
+                        fig = go.Figure()
+                        fig.add_trace(
+                            go.Scatter(
+                                x=eq_df["Date"], y=eq_df["Bankroll"], mode="lines", name="Account Equity €",
+                                line=dict(color="#00F5A0" if met["net_pnl"] >= 0 else "#FF4D6D", width=2.5),
+                                fill="tozeroy",
+                                fillcolor="rgba(0,245,160,0.08)" if met["net_pnl"] >= 0 else "rgba(255,77,109,0.08)",
+                            )
                         )
-                    )
-                    fig.add_hline(y=user_bankroll, line_dash="dash", line_color="#6E85A3")
-                    fig.update_layout(
-                        template="plotly_dark", paper_bgcolor="#070B12", plot_bgcolor="#0D1522",
-                        title=f"Account Equity Curve — {bt_league} ({bt_season}) | Final: €{met['final_bank']:,.2f}",
-                        height=360, margin=dict(l=20, r=20, t=45, b=20),
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-                    st.dataframe(t_df, use_container_width=True, hide_index=True)
+                        fig.add_hline(y=bt_init_cap, line_dash="dash", line_color="#6E85A3")
+                        fig.update_layout(
+                            template="plotly_dark", paper_bgcolor="#070B12", plot_bgcolor="#0D1522",
+                            title=f"Exponential Equity Curve ({len(bt_leagues_sel)} Λίγκες • {len(bt_seasons_sel)} Σεζόν) | Αρχικό: €{bt_init_cap:,.0f} → Τελικό: €{met['final_bank']:,.2f}",
+                            height=380, margin=dict(l=20, r=20, t=45, b=20),
+                        )
+                        st.plotly_chart(fig, use_container_width=True)
+                        st.dataframe(t_df, use_container_width=True, hide_index=True)
 
     if run_audit_bt:
-        with st.spinner("Ελέγχω όλα τα πρωταθλήματα ένα-ένα..."):
-            audit_rows = []
-            for lbl, code in FD_LEAGUES.items():
-                df_l = cached_fd_csv(bt_season, code)
-                if df_l is None or df_l.empty:
-                    continue
-                _, _, m_l = run_strict_pit_backtest(
-                    df_l,
-                    strategy_mode=bt_strat,
-                    min_prob_leg=bt_min_prob / 100.0,
-                    min_dbl_odd=float(bt_odd_rng[0]),
-                    max_dbl_odd=float(bt_odd_rng[1]),
-                    min_edge=bt_min_edge / 100.0,
-                    min_steam_drop=bt_min_steam / 100.0,
-                    odds_source=bt_book,
-                    initial_bankroll=user_bankroll,
-                    risk_pct=risk_per_trade,
-                    drawdown_brake=dd_brake_on,
-                    start_date=bt_start,
-                    end_date=bt_end,
-                )
-                if m_l["bets"] > 0:
-                    verdict = "✅ ΚΡΑΤΑ ΤΟ" if m_l["roi"] >= 2.0 else ("⚠️ ΟΡΙΑΚΟ" if m_l["roi"] >= -2.0 else "❌ ΚΟΨΕ ΤΟ")
-                    audit_rows.append({
-                        "Πρωτάθλημα": lbl,
-                        "Trades": m_l["bets"],
-                        "Win Rate %": m_l["win_rate"],
-                        "Profit Factor": m_l["pf"],
-                        "Καθαρό €": m_l["net_pnl"],
-                        "ROI %": m_l["roi"],
-                        "Max DD %": m_l["max_dd"],
-                        "Ετυμηγορία": verdict,
-                    })
-            if not audit_rows:
-                st.warning("Δεν βρέθηκαν δεδομένα για τη συγκεκριμένη σεζόν/φίλτρα. Δοκίμασε σεζόν 2425.")
-            else:
-                df_aud = pd.DataFrame(audit_rows).sort_values("ROI %", ascending=False).reset_index(drop=True)
-                st.markdown(f"### 🏆 Κατάταξη Πρωταθλημάτων ({bt_strat} • Σεζόν {bt_season})")
-                st.dataframe(df_aud, use_container_width=True, hide_index=True)
+        if not bt_seasons_sel:
+            st.warning("Διάλεξε τουλάχιστον 1 σεζόν.")
+        else:
+            with st.spinner("Ελέγχω όλα τα πρωταθλήματα ένα-ένα πάνω σε όλες τις επιλεγμένες σεζόν..."):
+                audit_rows = []
+                for lbl, code in FD_LEAGUES.items():
+                    df_l = load_fd_multi_season(tuple(bt_seasons_sel), code)
+                    if df_l is None or df_l.empty:
+                        continue
+                    _, _, m_l = run_strict_pit_backtest(
+                        df_l,
+                        strategy_mode=bt_strat,
+                        min_prob_leg=bt_min_prob / 100.0,
+                        min_dbl_odd=float(bt_odd_rng[0]),
+                        max_dbl_odd=float(bt_odd_rng[1]),
+                        min_edge=bt_min_edge / 100.0,
+                        min_steam_drop=bt_min_steam / 100.0,
+                        odds_source=bt_book,
+                        initial_bankroll=bt_init_cap,
+                        risk_pct=bt_risk_pct,
+                        drawdown_brake=bt_dd_brake,
+                        start_date=bt_start,
+                        end_date=bt_end,
+                    )
+                    if m_l["bets"] > 0:
+                        verdict = "✅ ΚΡΑΤΑ ΤΟ" if m_l["roi"] >= 2.0 else ("⚠️ ΟΡΙΑΚΟ" if m_l["roi"] >= -2.0 else "❌ ΚΟΨΕ ΤΟ")
+                        audit_rows.append({
+                            "Πρωτάθλημα": lbl,
+                            "Trades": m_l["bets"],
+                            "Win Rate %": m_l["win_rate"],
+                            "Profit Factor": m_l["pf"],
+                            "Τελικό Κεφάλαιο €": round(m_l["final_bank"], 2),
+                            "Καθαρό €": m_l["net_pnl"],
+                            "ROI %": m_l["roi"],
+                            "Max DD %": m_l["max_dd"],
+                            "Ετυμηγορία": verdict,
+                        })
+                if not audit_rows:
+                    st.warning("Δεν βρέθηκαν δεδομένα για αυτές τις σεζόν/φίλτρα.")
+                else:
+                    df_aud = pd.DataFrame(audit_rows).sort_values("ROI %", ascending=False).reset_index(drop=True)
+                    st.markdown(f"### 🏆 Κατάταξη Πρωταθλημάτων ({bt_strat} • Σεζόν: {', '.join(bt_seasons_sel)})")
+                    st.dataframe(df_aud, use_container_width=True, hide_index=True)
