@@ -871,13 +871,24 @@ def inspector_ai_verdict(
 
 def _build_reason_clean(
     match, pick_code, odd, fair_odd, prob, edge_pct, lam_h, lam_a,
-    h_st, a_st, h_news, a_news, odds_type, h_rest=5, a_rest=5, weather_info=None
+    h_st, a_st, h_news, a_news, odds_type, h_rest=5, a_rest=5, weather_info=None,
+    base_lam_h=1.42, base_lam_a=1.15
 ):
     parts = []
     hn, an = match["home_name"], match["away_name"]
+    state_now = match.get("state", "pre")
+    sc_txt = f"{match.get('home_score', '0')} - {match.get('away_score', '0')}"
+    if state_now == "post":
+        parts.append(f"<b>Τελικό Σκορ (FT):</b> <b>{hn} {sc_txt} {an}</b>.")
+    elif state_now == "in":
+        parts.append(f"<b>Τρέχον Σκορ (LIVE {match.get('clock', '')}):</b> <b>{hn} {sc_txt} {an}</b>.")
+    else:
+        parts.append(f"<b>Κατάσταση:</b> Προ-αγωνιστικό ({match.get('detail', 'PRE')}).")
+
     parts.append(
-        f"<b>Dixon-Coles:</b> {lam_h:.2f} – {lam_a:.2f} xG "
-        f"(Πιθ. <b>{prob*100:.1f}%</b>, Fair <b>{fair_odd:.2f}</b> vs {odds_type} <b>{odd:.2f}</b>, Edge <b>{edge_pct:+.1f}%</b>)."
+        f"<b>xG από πριν (Βάση):</b> {base_lam_h:.2f} – {base_lam_a:.2f} xG | "
+        f"<b>xG Μοντέλου (Τελικό):</b> {lam_h:.2f} – {lam_a:.2f} xG "
+        f"(Πιθ. <b>{prob*100:.1f}%</b>, Fair <b>{fair_odd:.2f}</b> vs {odds_type} <b>{odd:.2f}</b> [Stoiximan Est. <b>{round(max(1.10, (1.0/max(0.06, min(0.92, prob)))*0.932), 2)}</b>], Edge <b>{edge_pct:+.1f}%</b>)."
     )
     if h_st and a_st:
         parts.append(
@@ -971,10 +982,9 @@ def analyze_single_match_deep(
     lam_h *= (1.0 + h_news["net_impact"] - (a_news["net_impact"] * 0.4))
     lam_a *= (1.0 + a_news["net_impact"] - (h_news["net_impact"] * 0.4))
 
-    base_probs = dixon_coles_matrix(
-        ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.42,
-        ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.15,
-    )
+    base_lam_h = round(((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.42, 2)
+    base_lam_a = round(((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) if (h_st and a_st) else 1.15, 2)
+    base_probs = dixon_coles_matrix(base_lam_h, base_lam_a)
     probs = dixon_coles_matrix(lam_h, lam_a)
     espn_ml = m.get("espn_ml", {})
 
@@ -1012,7 +1022,8 @@ def analyze_single_match_deep(
         reason = _build_reason_clean(
             m, code, mkt_odd, fair_odd, true_p, edge_pct,
             lam_h, lam_a, h_st, a_st, h_news, a_news, odds_type,
-            h_rest=h_rest, a_rest=a_rest, weather_info=weather_info
+            h_rest=h_rest, a_rest=a_rest, weather_info=weather_info,
+            base_lam_h=base_lam_h, base_lam_a=base_lam_a
         )
 
         market_rows.append(
@@ -1033,6 +1044,9 @@ def analyze_single_match_deep(
                 "prob_pct": round(true_p * 100.0, 1),
                 "edge_pct": round(edge_pct, 1),
                 "conf_score": round(conf_score, 1),
+                "final_score": f"{m.get('home_score', '0')}-{m.get('away_score', '0')}" if m.get("state") in ("in", "post") else f"PRE ({m.get('detail', '')})",
+                "pre_xg": f"{base_lam_h:.2f}-{base_lam_a:.2f}",
+                "xg_pair": f"{probs['lam_h']:.2f}-{probs['lam_a']:.2f}",
                 "exp_goals": probs["exp_total_goals"],
                 "likely_score": probs["likely_score"],
                 "news_flags": h_news["neg_count"] + a_news["neg_count"],
@@ -1738,6 +1752,9 @@ def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", sug
                     </span>
                 </div>
                 <div style="margin-top:8px; font-size:0.84rem; color:#C4D4E4;">
+                    Σκορ: <b>{leg.get('final_score', leg['kickoff'])}</b> |
+                    xG Από Πριν: <b>{leg.get('pre_xg', '-')}</b> |
+                    xG Μοντέλου: <b>{leg.get('xg_pair', '-')}</b> |
                     Πιθανότητα: <b>{leg['prob_pct']}%</b> |
                     Edge: <b style="color:{edge_color};">{leg['edge_pct']:+.1f}%</b> |
                     Confidence: <b>{leg['conf_score']}/100</b> |
@@ -1934,7 +1951,8 @@ with tab1:
             df_singles = pd.DataFrame(
                 [
                     {
-                        "Λίγκα": s["league"], "Αγώνας": s["match"], "Ώρα": s["kickoff"],
+                        "Λίγκα": s["league"], "Αγώνας": s["match"], "Σκορ / Ώρα": s.get("final_score", s["kickoff"]),
+                        "xG Πριν": s.get("pre_xg", "-"), "xG Μοντέλου": s.get("xg_pair", "-"),
                         "Πρόταση": s["pick_label"], "Απόδοση": s["odd"], "Stoiximan Est.": s.get("stoiximan_odd", s["odd"]), "Τύπος": s["odds_type"],
                         "Fair Odd": s["fair_odd"], "Πιθανότητα %": s["prob_pct"], "Edge %": s["edge_pct"],
                         "Confidence": s["conf_score"], "Πιθανό Σκορ": s["likely_score"],
