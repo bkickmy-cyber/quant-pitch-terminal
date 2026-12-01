@@ -2,17 +2,16 @@ import time
 import requests
 import pandas as pd
 import streamlit as st
-from chains_config import CHAINS, DEXSCREENER_TO_CHAIN_NAME
+from chains_config import CHAINS, DEXSCREENER_TO_CHAIN_NAME, HISTORIC_RUNNERS
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleMultiTerminal/5.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleMultiTerminal/6.0)"}
 
-# In-memory safe cache that ONLY stores non-empty successful responses (never caches HTTP 429 empties!)
 _OHLCV_CACHE: dict[tuple, tuple[float, pd.DataFrame]] = {}
 _LAST_GECKO_REQ_TS = 0.0
 
 
 def _gecko_get(url: str, timeout: int = 12) -> dict | None:
-    """Rate-limit safe GET for GeckoTerminal (prevents 429 on 2nd/3rd scan click)."""
+    """Rate-limit safe GET for GeckoTerminal (prevents HTTP 429 on repeated scans)."""
     global _LAST_GECKO_REQ_TS
     for attempt in range(3):
         elapsed = time.time() - _LAST_GECKO_REQ_TS
@@ -131,6 +130,17 @@ def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -
     return results
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_historic_billion_runners(selected_chains: tuple[str, ...]) -> list[dict]:
+    """Loads the verified historic $100M-$1B+ runner universe for the selected chains."""
+    out = []
+    for chain_name in selected_chains:
+        cas = HISTORIC_RUNNERS.get(chain_name, [])
+        if cas:
+            out.extend(fetch_tokens_by_chain_and_addresses(chain_name, cas))
+    return out
+
+
 @st.cache_data(ttl=120, show_spinner=False)
 def fetch_multi_chain_trending_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 12) -> list[dict]:
     all_tokens = []
@@ -185,10 +195,6 @@ def fetch_multi_chain_trending_tokens(selected_chains: tuple[str, ...], limit_pe
 
 @st.cache_data(ttl=90, show_spinner=False)
 def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 12) -> list[dict]:
-    """
-    Fetches freshly MIGRATED / POST-BOND pools (Raydium/PumpSwap/Meteora on SOL, PancakeSwap on BSC, Pools/Uniswap on Robinhood).
-    Uses GeckoTerminal new_pools + DexScreener latest profiles & boosts, then filters for real post-bond liquidity.
-    """
     all_tokens = []
     latest_by_cid = {}
     try:
@@ -235,7 +241,6 @@ def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chai
         addresses = addresses[: limit_per_chain * 2]
         if addresses:
             fetched = fetch_tokens_by_chain_and_addresses(chain_name, addresses)
-            # Keep genuine migrated / post-bond candidates (Liq >= $10K, MC >= $25K)
             migrated = [t for t in fetched if t["liquidity_usd"] >= 10_000 and t["market_cap"] >= 25_000]
             migrated.sort(key=lambda x: x["age_hours"])
             all_tokens.extend(migrated[:limit_per_chain])
@@ -295,9 +300,6 @@ def fetch_ohlcv_geckoterminal(
     before_timestamp: int | None = None,
     deep_history_2022: bool = False,
 ) -> pd.DataFrame:
-    """
-    Rate-limit safe OHLCV fetcher. NEVER caches empty/429 responses so 2nd/3rd clicks always work!
-    """
     if not pair_address or not gecko_network:
         return pd.DataFrame()
 

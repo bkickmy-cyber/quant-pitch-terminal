@@ -4,7 +4,7 @@ import streamlit as st
 from chains_config import CHAINS
 from data_engine import _gecko_get
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleMultiTerminal/5.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleMultiTerminal/6.0)"}
 
 
 def fetch_pool_trades_geckoterminal(gecko_network: str, pair_address: str, min_usd: float = 0.0) -> pd.DataFrame:
