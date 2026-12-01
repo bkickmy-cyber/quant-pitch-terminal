@@ -94,6 +94,14 @@ st.markdown(
         display: inline-block; background: rgba(0, 245, 160, 0.14); color: #00F5A0;
         border: 1px solid #00F5A0; border-radius: 8px; padding: 3px 10px; font-weight: 800; font-size: 0.92rem;
     }
+    .odd-pill-lost {
+        display: inline-block; background: rgba(255, 77, 109, 0.18); color: #FF4D6D;
+        border: 1px solid #FF4D6D; border-radius: 8px; padding: 3px 10px; font-weight: 800; font-size: 0.92rem;
+    }
+    .ft-score-pill {
+        display: inline-block; background: rgba(255, 77, 109, 0.12); color: #FFD0D8;
+        border: 1px solid rgba(255, 77, 109, 0.55); border-radius: 8px; padding: 3px 10px; font-weight: 800; font-size: 0.86rem;
+    }
     .fair-pill {
         display: inline-block; background: rgba(0, 217, 245, 0.12); color: #67E8F9;
         border: 1px solid #0891B2; border-radius: 8px; padding: 3px 10px; font-weight: 700; font-size: 0.85rem;
@@ -1707,6 +1715,65 @@ def render_match_inspector_panel(rep, prefix="insp"):
                 st.markdown(f"- {hg_item['text']}")
 
 
+
+def evaluate_leg_outcome(leg):
+    """
+    Returns dict:
+      - status: 'lost' | 'won' | 'pending'
+      - ft_badge_html: HTML pill showing FT/LIVE score when available
+      - odd_class: 'odd-pill-lost' if status == 'lost' else 'odd-pill'
+    """
+    state = str(leg.get("state", "pre")).lower()
+    raw_sc = str(leg.get("final_score", "")).strip()
+    m_sc = re.match(r"^\s*(\d+)\s*-\s*(\d+)\s*$", raw_sc)
+    if not m_sc or state not in ("post", "in"):
+        return {"status": "pending", "ft_badge_html": "", "odd_class": "odd-pill"}
+
+    hs, as_ = int(m_sc.group(1)), int(m_sc.group(2))
+    tag = "FT" if state == "post" else f"LIVE {leg.get('clock', '')}".strip()
+    ft_html = f'<span class="ft-score-pill">{tag} Σκορ: {hs}-{as_}</span>'
+
+    code = leg.get("pick_code", "")
+    # For in-play matches, only mark definitive losses (e.g., Under already busted or 1X2 impossible);
+    # for FT ('post'), evaluate exact outcome.
+    if state == "post":
+        if code == "H":
+            won = hs > as_
+        elif code == "D":
+            won = hs == as_
+        elif code == "A":
+            won = as_ > hs
+        elif code == "1X":
+            won = hs >= as_
+        elif code == "X2":
+            won = as_ >= hs
+        elif code == "O25":
+            won = (hs + as_) > 2
+        elif code == "U25":
+            won = (hs + as_) <= 2
+        elif code == "O15":
+            won = (hs + as_) > 1
+        elif code == "BTTS":
+            won = (hs >= 1) and (as_ >= 1)
+        else:
+            won = True
+
+        return {
+            "status": "won" if won else "lost",
+            "ft_badge_html": ft_html,
+            "odd_class": "odd-pill" if won else "odd-pill-lost",
+        }
+    else:
+        # Live ('in') definitive loss check
+        def_lost = False
+        if code == "U25" and (hs + as_) > 2:
+            def_lost = True
+        return {
+            "status": "lost" if def_lost else "pending",
+            "ft_badge_html": ft_html,
+            "odd_class": "odd-pill-lost" if def_lost else "odd-pill",
+        }
+
 def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", suggested_stake=20.0):
     legs = ticket_dict.get("legs", [])
     tot_odd = ticket_dict.get("total_odd", 0.0)
@@ -1737,6 +1804,9 @@ def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", sug
         edge_color = "#00F5A0" if leg["edge_pct"] >= 0 else "#FBBF24"
         bar_cls = "bar-fill-green" if leg["edge_pct"] >= 0 else "bar-fill-amber"
         clean_reason = md_bold_to_html(leg["reason"])
+        ev_out = evaluate_leg_outcome(leg)
+        odd_cls = ev_out["odd_class"]
+        ft_side_html = f" {ev_out['ft_badge_html']}" if ev_out["ft_badge_html"] else ""
 
         st.markdown(
             f"""
@@ -1745,7 +1815,7 @@ def render_ticket_card(title, subtitle, ticket_dict, css_class="ticket-box", sug
                     <span><b>#{idx} • {leg['match']}</b> <small style="color:#8EA4C0;">({leg['league']} • {leg['kickoff']})</small></span>
                     <span>
                         <b style="color:#00D9F5; font-size:1rem;">{leg['pick_label']}</b> &nbsp;
-                        <span class="odd-pill">@ {leg['odd']:.2f}</span>
+                        <span class="{odd_cls}">@ {leg['odd']:.2f}</span>{ft_side_html}
                         <span class="fair-pill">Stoiximan Est. {leg.get('stoiximan_odd', leg['odd'])}</span>
                         <span class="fair-pill">Fair {leg['fair_odd']}</span>
                         <small style="color:#8EA4C0;">({leg['odds_type']})</small>
@@ -1953,7 +2023,10 @@ with tab1:
                     {
                         "Λίγκα": s["league"], "Αγώνας": s["match"], "Σκορ / Ώρα": s.get("final_score", s["kickoff"]),
                         "xG Πριν": s.get("pre_xg", "-"), "xG Μοντέλου": s.get("xg_pair", "-"),
-                        "Πρόταση": s["pick_label"], "Απόδοση": s["odd"], "Stoiximan Est.": s.get("stoiximan_odd", s["odd"]), "Τύπος": s["odds_type"],
+                        "Πρόταση": s["pick_label"],
+                        "Απόδοση": f"❌ {s['odd']:.2f}" if evaluate_leg_outcome(s)["status"] == "lost" else (f"✅ {s['odd']:.2f}" if evaluate_leg_outcome(s)["status"] == "won" else f"{s['odd']:.2f}"),
+                        "FT / Live Σκορ": s.get("final_score", s["kickoff"]),
+                        "Stoiximan Est.": s.get("stoiximan_odd", s["odd"]), "Τύπος": s["odds_type"],
                         "Fair Odd": s["fair_odd"], "Πιθανότητα %": s["prob_pct"], "Edge %": s["edge_pct"],
                         "Confidence": s["conf_score"], "Πιθανό Σκορ": s["likely_score"],
                     }
