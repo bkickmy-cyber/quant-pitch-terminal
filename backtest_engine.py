@@ -20,24 +20,24 @@ def run_zero_lookahead_backtest(
     ignore_mev_wicks: bool = True,
     warmup_bars: int = 10,
     cooldown_bars: int = 6,
-    start_date=None,
-    end_date=None,
 ) -> dict:
     """
-    Strictly Point-in-Time (Zero Look-Ahead) Bar-by-Bar Backtest with Date-Range Scanning.
-    - Warmup & Running ATH/Fibs use all prior bars [0 .. t-1] (even before start_date).
-    - New entries are ONLY triggered if bar[t].time falls inside [start_date, end_date].
-    - Records exact point-in-time Fib snapshot + every ENTRY / TP1 / TP2 / TP3 / SL event
-      so the user can click any passing coin and inspect its full journey on the chart.
+    Strictly Point-in-Time (Zero Look-Ahead) Bar-by-Bar Backtest for Tyrelle's APEX Fib Strategy.
+
+    Anti-Leakage Guarantees:
+    1. At bar t, running ATH, Swing Low (pre-ATH), Fib levels, and Wyckoff Volume Ratio are
+       computed EXCLUSIVELY from bars [0 .. t-1]. Bar t is NEVER peeked at for signal generation.
+    2. Limit order placed at close of t-1 is filled on bar t only if low[t] <= target_entry_price.
+       If open[t] gaps below target_entry_price (and above SL), fill occurs at open[t].
+    3. Worst-Case Intrabar Execution (SL-First Rule): If both SL and TP are touched inside the
+       same candle, Stop-Loss is ALWAYS executed first.
+    4. Realistic Friction: Applies GMGN 1% fee + configurable slippage on BOTH entry and exit.
     """
     if df is None or df.empty or len(df) <= warmup_bars + 2 or current_price <= 0 or current_mc <= 0:
-        return {"trades": [], "events": [], "equity_curve": pd.DataFrame(), "metrics": _empty_metrics(initial_portfolio_sol)}
+        return {"trades": [], "equity_curve": pd.DataFrame(), "metrics": _empty_metrics(initial_portfolio_sol)}
 
     df = df.sort_values("time").reset_index(drop=True).copy()
     supply_est = current_mc / current_price
-
-    start_ts = pd.Timestamp(start_date) if start_date is not None else None
-    end_ts = (pd.Timestamp(end_date) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)) if end_date is not None else None
 
     fee_rate = fee_pct / 100.0
     slip_rate = slippage_pct / 100.0
@@ -50,10 +50,9 @@ def run_zero_lookahead_backtest(
     in_pos = False
     pos = None
     last_exit_bar = -999
-    traded_ath_price = -1.0
+    traded_ath_price = -1.0  # Prevents spamming entries on the exact same dead ATH leg
 
     trades = []
-    events = []
     eq_points = []
 
     opens = df["open"].astype(float).values
@@ -64,8 +63,6 @@ def run_zero_lookahead_backtest(
     times = df["time"].values
 
     for t in range(warmup_bars, len(df)):
-        cur_ts = pd.Timestamp(times[t])
-
         # ------------------------------------------------------------------
         # STEP 1: MANAGE OPEN POSITION ON BAR t (Worst-Case SL-First)
         # ------------------------------------------------------------------
@@ -73,12 +70,15 @@ def run_zero_lookahead_backtest(
             bar_low = lows[t]
             bar_high = highs[t]
 
+            # 1a. Check Stop-Loss FIRST
             if bar_low <= pos["sl_price"]:
+                # Exit all remaining size at SL with exit slippage + fee
                 exec_exit = pos["sl_price"] * (1.0 - slip_rate)
                 gross_mult = exec_exit / pos["exec_entry_price"]
                 net_mult = gross_mult * (1.0 - fee_rate)
                 rem_sol_in = pos["pos_sol"] * pos["remaining_frac"]
-                pnl_leg = rem_sol_in * (net_mult - 1.0)
+                proceeds_sol = rem_sol_in * net_mult
+                pnl_leg = proceeds_sol - rem_sol_in
                 friction_leg = rem_sol_in * gross_mult * (slip_rate + fee_rate)
 
                 pos["realized_pnl_sol"] += pnl_leg
@@ -86,19 +86,24 @@ def run_zero_lookahead_backtest(
                 equity += pnl_leg
 
                 reason = "STOP LOSS (BE)" if pos["sl_at_be"] else "STOP LOSS"
-                events.append({"time": cur_ts, "mc": exec_exit * supply_est, "type": "SL", "label": reason})
-                trades.append(_finalize_trade(symbol, pos, cur_ts, exec_exit * supply_est, reason))
+                trades.append(
+                    _finalize_trade(
+                        symbol, pos, times[t], exec_exit * supply_est, reason
+                    )
+                )
                 in_pos = False
                 pos = None
                 last_exit_bar = t
             else:
+                # 1b. Check Take-Profit tranches sequentially
                 for tp in pos["tps"]:
                     if not tp["hit"] and bar_high >= tp["price"]:
                         exec_exit = tp["price"] * (1.0 - slip_rate)
                         gross_mult = exec_exit / pos["exec_entry_price"]
                         net_mult = gross_mult * (1.0 - fee_rate)
                         tranche_sol_in = pos["pos_sol"] * tp["frac"]
-                        pnl_leg = tranche_sol_in * (net_mult - 1.0)
+                        proceeds_sol = tranche_sol_in * net_mult
+                        pnl_leg = proceeds_sol - tranche_sol_in
                         friction_leg = tranche_sol_in * gross_mult * (slip_rate + fee_rate)
 
                         pos["realized_pnl_sol"] += pnl_leg
@@ -107,15 +112,18 @@ def run_zero_lookahead_backtest(
                         total_friction_sol += friction_leg
                         equity += pnl_leg
                         pos["tps_hit"].append(tp["name"])
-                        events.append({"time": cur_ts, "mc": exec_exit * supply_est, "type": "TP", "label": tp["name"]})
 
+                        # Move SL to breakeven after TP1 if enabled
                         if move_sl_be_after_tp1 and tp["name"] == "TP1 (ATH)":
                             pos["sl_price"] = pos["exec_entry_price"] * 1.02
                             pos["sl_at_be"] = True
 
+                # If all tranches closed
                 if pos["remaining_frac"] <= 0.001:
                     trades.append(
-                        _finalize_trade(symbol, pos, cur_ts, pos["tps"][-1]["price"] * supply_est, "FULL TP (2.618)")
+                        _finalize_trade(
+                            symbol, pos, times[t], pos["tps"][-1]["price"] * supply_est, "FULL TP (2.618)"
+                        )
                     )
                     in_pos = False
                     pos = None
@@ -124,13 +132,7 @@ def run_zero_lookahead_backtest(
         # ------------------------------------------------------------------
         # STEP 2: POINT-IN-TIME SIGNAL EVALUATION USING ONLY [0 .. t-1]
         # ------------------------------------------------------------------
-        in_date_window = True
-        if start_ts is not None and cur_ts < start_ts:
-            in_date_window = False
-        if end_ts is not None and cur_ts > end_ts:
-            in_date_window = False
-
-        if in_date_window and not in_pos and (t - last_exit_bar) >= cooldown_bars and equity > 0.2:
+        if not in_pos and (t - last_exit_bar) >= cooldown_bars and equity > 0.2:
             past_o = opens[:t]
             past_h = highs[:t]
             past_l = lows[:t]
@@ -147,6 +149,7 @@ def run_zero_lookahead_backtest(
 
             running_ath_mc = running_ath_price * supply_est
 
+            # Must be in a pullback AFTER ATH, with sufficient ATH MC, and not re-trading same dead ATH
             if (
                 running_ath_mc >= min_ath_mc
                 and (t - 1) > ath_idx
@@ -158,6 +161,7 @@ def run_zero_lookahead_backtest(
 
                 fibs = compute_fib_levels(swing_low_price, running_ath_price)
                 if fibs:
+                    # Point-in-time Wyckoff volume compression on [0 .. t-1]
                     peak_v = float(np.percentile(past_v, 95)) if len(past_v) >= 5 else float(np.max(past_v))
                     rec_n = max(3, min(10, len(past_v) // 5))
                     rec_v = float(np.mean(past_v[-rec_n:]))
@@ -166,11 +170,14 @@ def run_zero_lookahead_backtest(
                     target_entry = fibs["fib_618"] if entry_fib == "0.618" else fibs["fib_786"]
                     prev_close = float(past_c[-1])
 
+                    # Signal valid at close of t-1: resting limit order at target_entry
                     if vol_ratio <= max_vol_ratio and prev_close > target_entry * 0.98:
+                        # Check if bar t fills the resting limit order
                         if lows[t] <= target_entry:
                             raw_fill = min(opens[t], target_entry) if opens[t] < target_entry else target_entry
                             exec_entry = raw_fill * (1.0 + slip_rate)
 
+                            # Compute Stop-Loss
                             if sl_mode == "Tight 20%":
                                 sl_price = raw_fill * 0.80
                             elif sl_mode == "Below 0.886 Fib":
@@ -182,13 +189,12 @@ def run_zero_lookahead_backtest(
                             raw_pos_sol = risk_per_trade_sol / stop_pct
                             pos_sol = min(raw_pos_sol, equity * 0.15)
 
+                            # Entry fee deducted immediately from effective position
                             entry_friction = pos_sol * (fee_rate + slip_rate)
                             total_friction_sol += entry_friction
-                            equity -= pos_sol * fee_rate
+                            equity -= pos_sol * fee_rate  # 1% GMGN buy fee
 
-                            fibs_mc_snap = {k: v * supply_est for k, v in fibs.items()}
-                            events.append({"time": cur_ts, "mc": exec_entry * supply_est, "type": "ENTRY", "label": f"SIGNAL ({entry_fib})"})
-
+                            # Same-bar SL check (worst-case conservative)
                             if lows[t] <= sl_price:
                                 exec_exit = sl_price * (1.0 - slip_rate)
                                 gross_mult = exec_exit / exec_entry
@@ -196,40 +202,35 @@ def run_zero_lookahead_backtest(
                                 pnl_loss = pos_sol * (net_mult - 1.0) - pos_sol * fee_rate
                                 equity += pos_sol * (net_mult - 1.0)
                                 total_friction_sol += pos_sol * gross_mult * (slip_rate + fee_rate)
-                                events.append({"time": cur_ts, "mc": exec_exit * supply_est, "type": "SL", "label": "SL (Same Bar)"})
                                 trades.append(
                                     {
                                         "Symbol": symbol,
-                                        "Entry Time": cur_ts,
-                                        "Exit Time": cur_ts,
+                                        "Entry Time": pd.Timestamp(times[t]),
+                                        "Exit Time": pd.Timestamp(times[t]),
                                         "ATH MC ($)": running_ath_mc,
                                         "Entry MC ($)": exec_entry * supply_est,
                                         "Exit MC ($)": exec_exit * supply_est,
-                                        "SL MC ($)": sl_price * supply_est,
                                         "Size (SOL)": round(pos_sol, 3),
                                         "PnL (SOL)": round(pnl_loss, 3),
                                         "ROI (%)": round((pnl_loss / pos_sol) * 100.0, 1),
                                         "Outcome": "STOP LOSS (Same Bar)",
                                         "TPs Hit": "None",
-                                        "_fibs_mc": fibs_mc_snap,
                                     }
                                 )
                                 last_exit_bar = t
                                 traded_ath_price = running_ath_price
                             else:
                                 pos = {
-                                    "entry_time": cur_ts,
+                                    "entry_time": times[t],
                                     "ath_mc": running_ath_mc,
                                     "exec_entry_price": exec_entry,
                                     "entry_mc": exec_entry * supply_est,
                                     "sl_price": sl_price,
-                                    "sl_mc": sl_price * supply_est,
                                     "sl_at_be": False,
                                     "pos_sol": pos_sol,
                                     "remaining_frac": 1.0,
                                     "realized_pnl_sol": -(pos_sol * fee_rate),
                                     "tps_hit": [],
-                                    "fibs_mc": fibs_mc_snap,
                                     "tps": [
                                         {"name": "TP1 (ATH)", "price": fibs["ext_100"], "frac": 0.30, "hit": False},
                                         {"name": "TP2 (1.618)", "price": fibs["ext_1618"], "frac": 0.45, "hit": False},
@@ -239,6 +240,7 @@ def run_zero_lookahead_backtest(
                                 in_pos = True
                                 traded_ath_price = running_ath_price
 
+        # Track mark-to-market equity
         mtm_equity = equity
         if in_pos:
             unrealized_mult = (closes[t] / pos["exec_entry_price"]) - 1.0
@@ -247,10 +249,10 @@ def run_zero_lookahead_backtest(
         peak_equity = max(peak_equity, mtm_equity)
         dd = ((peak_equity - mtm_equity) / peak_equity) * 100.0 if peak_equity > 0 else 0.0
         max_dd_pct = max(max_dd_pct, dd)
-        eq_points.append({"time": cur_ts, "equity_sol": mtm_equity})
+        eq_points.append({"time": pd.Timestamp(times[t]), "equity_sol": mtm_equity})
 
+    # Close any open position at last candle close (Mark-to-Market)
     if in_pos and pos is not None:
-        last_ts = pd.Timestamp(times[-1])
         last_close = closes[-1] * (1.0 - slip_rate)
         gross_mult = last_close / pos["exec_entry_price"]
         net_mult = gross_mult * (1.0 - fee_rate)
@@ -258,12 +260,13 @@ def run_zero_lookahead_backtest(
         pnl_leg = rem_sol_in * (net_mult - 1.0)
         pos["realized_pnl_sol"] += pnl_leg
         equity += pnl_leg
-        events.append({"time": last_ts, "mc": last_close * supply_est, "type": "MTM", "label": "OPEN (MTM)"})
-        trades.append(_finalize_trade(symbol, pos, last_ts, last_close * supply_est, "OPEN (MTM Close)"))
+        trades.append(
+            _finalize_trade(symbol, pos, times[-1], last_close * supply_est, "OPEN (MTM Close)")
+        )
 
     eq_df = pd.DataFrame(eq_points)
     metrics = compute_backtest_metrics(trades, initial_portfolio_sol, equity, max_dd_pct, total_friction_sol)
-    return {"trades": trades, "events": events, "equity_curve": eq_df, "metrics": metrics}
+    return {"trades": trades, "equity_curve": eq_df, "metrics": metrics}
 
 
 def _finalize_trade(symbol: str, pos: dict, exit_time, exit_mc: float, outcome: str) -> dict:
@@ -276,13 +279,11 @@ def _finalize_trade(symbol: str, pos: dict, exit_time, exit_mc: float, outcome: 
         "ATH MC ($)": pos["ath_mc"],
         "Entry MC ($)": pos["entry_mc"],
         "Exit MC ($)": exit_mc,
-        "SL MC ($)": pos["sl_mc"],
         "Size (SOL)": round(pos["pos_sol"], 3),
         "PnL (SOL)": round(pnl, 3),
         "ROI (%)": round(roi, 1),
         "Outcome": outcome,
         "TPs Hit": ", ".join(pos["tps_hit"]) if pos["tps_hit"] else "None",
-        "_fibs_mc": pos.get("fibs_mc", {}),
     }
 
 

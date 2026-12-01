@@ -3,7 +3,7 @@ import requests
 import pandas as pd
 import streamlit as st
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleApexTerminal/3.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleApexTerminal/1.0)"}
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -32,7 +32,6 @@ def fetch_solana_trending_tokens(limit: int = 30) -> list[dict]:
     for endpoint in [
         "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools?page=1",
         "https://api.geckoterminal.com/api/v2/networks/solana/pools?page=1&sort=h24_volume_usd_desc",
-        "https://api.geckoterminal.com/api/v2/networks/solana/pools?page=2&sort=h24_volume_usd_desc",
     ]:
         try:
             r = requests.get(endpoint, headers=HEADERS, timeout=10)
@@ -64,6 +63,7 @@ def fetch_solana_trending_tokens(limit: int = 30) -> list[dict]:
     addresses = addresses[:limit]
     if not addresses:
         return []
+
     return fetch_tokens_by_addresses(addresses)
 
 
