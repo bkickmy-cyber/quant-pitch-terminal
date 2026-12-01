@@ -3,6 +3,7 @@ import pandas as pd
 import numpy as np
 import requests
 import urllib.parse
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
