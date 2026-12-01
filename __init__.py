@@ -1,1 +1,0 @@
-# QUANT PITCH Engine Package
