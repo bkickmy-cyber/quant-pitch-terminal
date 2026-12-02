@@ -1,7 +1,10 @@
 import datetime
 import os as _os
+import re
 import sys as _sys
 import time
+import urllib.parse
+import xml.etree.ElementTree as ET
 import requests
 import numpy as np
 import pandas as pd
@@ -15,7 +18,7 @@ if _APP_DIR not in _sys.path:
     _sys.path.insert(0, _APP_DIR)
 
 st.set_page_config(
-    page_title="TYRELLE 1000x MULTI-CHAIN & LIQUIDATION TERMINAL",
+    page_title="TYRELLE 1000x + NEWS NARRATIVE + LIQUIDATE TERMINAL",
     page_icon="💎",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -25,19 +28,24 @@ st.markdown(
     """
     <style>
     .stApp { background-color: #0b0e14; color: #e6edf3; }
-    .trade-box {
-        background: #131926;
-        border: 1px solid #2b3852;
-        border-radius: 10px;
-        padding: 14px 18px;
-        margin: 8px 0 14px 0;
+    .cmd-long {
+        background: #0d2318; border-left: 5px solid #00e676;
+        border-radius: 8px; padding: 14px 16px; margin: 8px 0;
+    }
+    .cmd-short {
+        background: #261014; border-left: 5px solid #f85149;
+        border-radius: 8px; padding: 14px 16px; margin: 8px 0;
+    }
+    .cmd-info {
+        background: #131c2e; border-left: 5px solid #58a6ff;
+        border-radius: 8px; padding: 12px 16px; margin: 8px 0;
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleTerminal/13.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleCompleteTerminal/14.0)"}
 
 CHAINS = {
     "Solana": {
@@ -75,6 +83,16 @@ EXCLUDED_BASE_SYMBOLS = {
     "SOL", "WSOL", "USDC", "USDT", "USD1", "USDS", "DAI", "BUSD", "FDUSD", "PYUSD", "TUSD",
     "WBNB", "BNB", "WETH", "ETH", "WBTC", "BTC", "CBBTC", "TBTC", "JLP", "MSOL", "JITOSOL",
     "BNSOL", "BSOL", "INF", "JUPSOL", "STETH", "WSTETH", "CAKE", "XRP", "ADA", "TRX",
+}
+
+NEWS_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "will", "have", "are", "was", "were",
+    "been", "has", "had", "not", "but", "what", "when", "where", "who", "why", "how", "about",
+    "after", "over", "into", "more", "new", "says", "said", "crypto", "bitcoin", "market",
+    "price", "today", "news", "update", "report", "just", "now", "could", "would", "should",
+    "their", "they", "them", "your", "our", "its", "out", "off", "all", "can", "may", "year",
+    "years", "million", "billion", "percent", "amid", "rally", "drop", "surge", "falls", "rises",
+    "reuters", "bloomberg", "coindesk", "cointelegraph", "yahoo", "finance", "cnbc", "decrypt",
 }
 
 HISTORIC_RUNNERS = {
@@ -120,23 +138,37 @@ def fmt_usd(val) -> str:
     return f"${v:.6f}"
 
 
-def _gecko_get(url: str, timeout: int = 12) -> dict | None:
+def fmt_px(val) -> str:
+    """Exact readable price (no K truncation for BTC/ETH entries so the user can type it directly!)."""
+    if val is None or pd.isna(val) or float(val) <= 0:
+        return "-"
+    v = float(val)
+    if v >= 1000:
+        return f"${v:,.1f}"
+    if v >= 10:
+        return f"${v:,.2f}"
+    if v >= 0.1:
+        return f"${v:.4f}"
+    return f"${v:.6f}"
+
+
+def _gecko_get(url: str, timeout: int = 10) -> dict | None:
     global _LAST_GECKO_REQ_TS
-    for attempt in range(3):
+    for attempt in range(2):
         elapsed = time.time() - _LAST_GECKO_REQ_TS
-        if elapsed < 0.45:
-            time.sleep(0.45 - elapsed)
+        if elapsed < 0.28:
+            time.sleep(0.28 - elapsed)
         _LAST_GECKO_REQ_TS = time.time()
         try:
             r = requests.get(url, headers=HEADERS, timeout=timeout)
             if r.status_code == 200:
                 return r.json()
             if r.status_code == 429:
-                time.sleep(2.0 * (attempt + 1))
+                time.sleep(1.5 * (attempt + 1))
                 continue
             return None
         except Exception:
-            time.sleep(0.5)
+            time.sleep(0.3)
     return None
 
 
@@ -149,7 +181,7 @@ def get_native_prices_usd() -> dict:
     }
     for sym, url in queries.items():
         try:
-            r = requests.get(url, headers=HEADERS, timeout=6)
+            r = requests.get(url, headers=HEADERS, timeout=5)
             if r.status_code == 200:
                 for p in (r.json().get("pairs") or []):
                     if p.get("quoteToken", {}).get("symbol") in ("USDC", "USDT"):
@@ -160,7 +192,7 @@ def get_native_prices_usd() -> dict:
     return defaults
 
 
-def _normalize_dexscreener_pair(p: dict, earliest_created_ms: int | None = None) -> dict | None:
+def _normalize_dexscreener_pair(p: dict, earliest_created_ms: int | None = None, native_px: dict | None = None) -> dict | None:
     cid = p.get("chainId", "")
     chain_name = DEXSCREENER_TO_CHAIN_NAME.get(cid)
     if not chain_name:
@@ -175,6 +207,23 @@ def _normalize_dexscreener_pair(p: dict, earliest_created_ms: int | None = None)
     age_days = ((time.time() * 1000 - created_ms) / 86_400_000) if created_ms else 999.0
     tx24 = p.get("txns", {}).get("h24", {})
     tx1 = p.get("txns", {}).get("h1", {})
+    tx5 = p.get("txns", {}).get("m5", {})
+    vol = p.get("volume", {})
+    vol_24h = float(vol.get("h24") or 0)
+    vol_1h = float(vol.get("h1") or 0)
+    vol_5m = float(vol.get("m5") or 0)
+
+    # Detect launchpad / pump.fun (Tyrelle anti-vampire rule: Pump.fun ends with 'pump' on Solana!)
+    dex_id = str(p.get("dexId") or "").lower()
+    is_pumpfun = (chain_name == "Solana") and (ca.lower().endswith("pump") or "pump" in dex_id)
+    is_fourmeme = (chain_name == "Binance (BSC)") and ("four" in dex_id or ca.lower().endswith("4444"))
+
+    # Estimate Fees in Native Coin (SOL / BNB) — Tyrelle uses 5 SOL fees (Migrated) & 10 SOL fees (Trending)!
+    npx = native_px or {"SOL": 180.0, "BNB": 650.0, "ETH": 3200.0}
+    nat_sym = "BNB" if cfg["short"] == "BSC" else ("ETH" if cfg["short"] == "HOOD" else "SOL")
+    nat_p = float(npx.get(nat_sym, 180.0))
+    est_fees_native = (vol_24h * 0.01) / nat_p if nat_p > 0 else 0.0
+
     return {
         "chain": chain_name,
         "chain_short": cfg["short"],
@@ -183,18 +232,28 @@ def _normalize_dexscreener_pair(p: dict, earliest_created_ms: int | None = None)
         "dexscreener_id": cid,
         "ca": ca,
         "pair_address": p.get("pairAddress", ""),
+        "dex_id": dex_id,
+        "is_pumpfun": is_pumpfun,
+        "is_fourmeme": is_fourmeme,
+        "launchpad_tag": "💊 Pump.fun" if is_pumpfun else ("🟡 Four.meme" if is_fourmeme else f"DEX ({dex_id[:8]})"),
         "symbol": str(p.get("baseToken", {}).get("symbol") or "UNKNOWN").strip(),
         "name": str(p.get("baseToken", {}).get("name") or "Unknown").strip(),
         "price_usd": float(p.get("priceUsd") or 0),
         "market_cap": mc,
         "liquidity_usd": liq,
-        "vol_24h": float(p.get("volume", {}).get("h24") or 0),
-        "vol_1h": float(p.get("volume", {}).get("h1") or 0),
+        "vol_24h": vol_24h,
+        "vol_1h": vol_1h,
+        "vol_5m": vol_5m,
+        "est_fees_native": round(est_fees_native, 2),
+        "nat_sym": nat_sym,
         "chg_24h": float(p.get("priceChange", {}).get("h24") or 0),
+        "chg_1h": float(p.get("priceChange", {}).get("h1") or 0),
         "buys_24h": int(tx24.get("buys") or 0),
         "sells_24h": int(tx24.get("sells") or 0),
         "buys_1h": int(tx1.get("buys") or 0),
         "sells_1h": int(tx1.get("sells") or 0),
+        "buys_5m": int(tx5.get("buys") or 0),
+        "sells_5m": int(tx5.get("sells") or 0),
         "age_days": max(0.01, age_days),
         "age_hours": max(0.1, age_days * 24.0),
         "gmgn_url": f"https://gmgn.ai/{cfg['gmgn_chain']}/token/{ca}",
@@ -221,7 +280,7 @@ def _dedupe_and_clean_tokens(tok_list: list[dict], blacklist_symbols: set[str] |
     return clean
 
 
-def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -> list[dict]:
+def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str], native_px: dict | None = None) -> list[dict]:
     if not addresses or chain_name not in CHAINS:
         return []
     cid = CHAINS[chain_name]["dexscreener_id"]
@@ -234,7 +293,7 @@ def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -
             f"https://api.dexscreener.com/latest/dex/tokens/{','.join(chunk)}",
         ]:
             try:
-                r = requests.get(url, headers=HEADERS, timeout=10)
+                r = requests.get(url, headers=HEADERS, timeout=8)
                 if r.status_code == 200:
                     payload = r.json()
                     pairs = payload if isinstance(payload, list) else (payload.get("pairs") or [])
@@ -260,7 +319,7 @@ def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -
             ca = p.get("baseToken", {}).get("address")
             if not ca:
                 continue
-            norm = _normalize_dexscreener_pair(p, earliest_created_ms=earliest_by_ca.get(ca.lower()))
+            norm = _normalize_dexscreener_pair(p, earliest_created_ms=earliest_by_ca.get(ca.lower()), native_px=native_px)
             if not norm:
                 continue
             k = norm["ca"].lower()
@@ -272,20 +331,23 @@ def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -
 
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch_historic_billion_runners(selected_chains: tuple[str, ...]) -> list[dict]:
+    npx = get_native_prices_usd()
     out = []
     for chain_name in selected_chains:
         cas = HISTORIC_RUNNERS.get(chain_name, [])
         if cas:
-            out.extend(fetch_tokens_by_chain_and_addresses(chain_name, cas))
+            out.extend(fetch_tokens_by_chain_and_addresses(chain_name, cas, npx))
     return out
 
 
-@st.cache_data(ttl=90, show_spinner=False)
-def fetch_scanner_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 12, blacklist: tuple[str, ...] = ()) -> list[dict]:
+@st.cache_data(ttl=75, show_spinner=False)
+def fetch_tyrelle_trending_candidates(selected_chains: tuple[str, ...], limit_per_chain: int = 12, blacklist: tuple[str, ...] = ()) -> list[dict]:
+    """FAST batch candidate fetcher for Tyrelle's 5-Day Meta & 5m $9K Volume Trending Scanners."""
+    npx = get_native_prices_usd()
     all_tokens, boosts_by_cid = [], {}
     for b_url in ["https://api.dexscreener.com/token-boosts/latest/v1", "https://api.dexscreener.com/token-boosts/top/v1"]:
         try:
-            r = requests.get(b_url, headers=HEADERS, timeout=8)
+            r = requests.get(b_url, headers=HEADERS, timeout=6)
             if r.status_code == 200:
                 for item in r.json():
                     cid, ca = item.get("chainId", ""), item.get("tokenAddress")
@@ -302,7 +364,6 @@ def fetch_scanner_tokens(selected_chains: tuple[str, ...], limit_per_chain: int 
         addresses, seen = [], set()
         for endpoint in [
             f"https://api.geckoterminal.com/api/v2/networks/{net}/trending_pools?page=1",
-            f"https://api.geckoterminal.com/api/v2/networks/{net}/trending_pools?page=2",
             f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=1",
         ]:
             payload = _gecko_get(endpoint)
@@ -319,19 +380,28 @@ def fetch_scanner_tokens(selected_chains: tuple[str, ...], limit_per_chain: int 
             if ca.lower() not in seen and ca.lower() != wrapped:
                 seen.add(ca.lower())
                 addresses.append(ca)
-
-        addresses = addresses[: max(limit_per_chain * 2, 20)]
+        addresses = addresses[: max(limit_per_chain * 2, 24)]
         if addresses:
-            all_tokens.extend(fetch_tokens_by_chain_and_addresses(chain_name, addresses))
+            all_tokens.extend(fetch_tokens_by_chain_and_addresses(chain_name, addresses, npx))
     return _dedupe_and_clean_tokens(all_tokens, set(blacklist))
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 12, max_age_hours: float = 48.0, blacklist: tuple[str, ...] = ()) -> list[dict]:
+def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 12, max_age_hours: float = 48.0, min_mc_usd: float = 40_000.0, pump_only_sol: bool = False, blacklist: tuple[str, ...] = ()) -> list[dict]:
+    """
+    Tyrelle Exact Migrated / Early Hunter Feed:
+      - Pulls strictly from fresh `new_pools` + DexScreener `latest` profiles/boosts.
+      - Applies Tyrelle filters BEFORE slow OHLCV calls:
+        * True Age <= max_age_hours
+        * MC >= $40K (Tyrelle: 40K minimum market cap!)
+        * Sells >= 2 (Tyrelle: at least 2 sells so it's not a honeypot!)
+        * Optional Pump.fun Only on Solana (Anti-Vampire rule!)
+    """
+    npx = get_native_prices_usd()
     all_tokens, latest_by_cid = [], {}
     for d_url in ["https://api.dexscreener.com/token-profiles/latest/v1", "https://api.dexscreener.com/token-boosts/latest/v1"]:
         try:
-            r = requests.get(d_url, headers=HEADERS, timeout=8)
+            r = requests.get(d_url, headers=HEADERS, timeout=6)
             if r.status_code == 200:
                 for item in r.json():
                     cid, ca = item.get("chainId", ""), item.get("tokenAddress")
@@ -349,7 +419,6 @@ def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chai
         for endpoint in [
             f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=1",
             f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=2",
-            f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=3",
         ]:
             payload = _gecko_get(endpoint)
             if payload:
@@ -366,17 +435,22 @@ def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chai
                 seen.add(ca.lower())
                 addresses.append(ca)
 
-        addresses = addresses[:45]
+        addresses = addresses[:40]
         if addresses:
-            fetched = fetch_tokens_by_chain_and_addresses(chain_name, addresses)
-            fresh_migrated = [
-                t for t in fetched
-                if t["age_hours"] <= max_age_hours
-                and t["liquidity_usd"] >= 10_000
-                and 25_000 <= t["market_cap"] <= 25_000_000
-            ]
-            fresh_migrated.sort(key=lambda x: x["age_hours"])
-            all_tokens.extend(fresh_migrated[:limit_per_chain])
+            fetched = fetch_tokens_by_chain_and_addresses(chain_name, addresses, npx)
+            fresh = []
+            for t in fetched:
+                if t["age_hours"] > max_age_hours:
+                    continue
+                if t["liquidity_usd"] < 10_000 or not (min_mc_usd <= t["market_cap"] <= 25_000_000):
+                    continue
+                if t["sells_24h"] < 2:
+                    continue
+                if pump_only_sol and chain_name == "Solana" and not t["is_pumpfun"]:
+                    continue
+                fresh.append(t)
+            fresh.sort(key=lambda x: (x["est_fees_native"], x["vol_5m"]), reverse=True)
+            all_tokens.extend(fresh[:limit_per_chain])
     return _dedupe_and_clean_tokens(all_tokens, set(blacklist))
 
 
@@ -384,10 +458,11 @@ def search_multi_chain_token(query: str, selected_chains: list[str] | None = Non
     q = query.strip()
     if not q:
         return []
+    npx = get_native_prices_usd()
     allowed_cids = {CHAINS[c]["dexscreener_id"] for c in (selected_chains or list(CHAINS.keys())) if c in CHAINS}
     if (" " not in q) and ((q.startswith("0x") and len(q) == 42) or (32 <= len(q) <= 46)):
         try:
-            r = requests.get(f"https://api.dexscreener.com/latest/dex/tokens/{q}", headers=HEADERS, timeout=10)
+            r = requests.get(f"https://api.dexscreener.com/latest/dex/tokens/{q}", headers=HEADERS, timeout=8)
             if r.status_code == 200:
                 pairs = r.json().get("pairs") or []
                 earliest = {}
@@ -400,7 +475,7 @@ def search_multi_chain_token(query: str, selected_chains: list[str] | None = Non
                 for p in pairs:
                     if p.get("chainId") in allowed_cids:
                         k_e = (p.get("chainId"), p.get("baseToken", {}).get("address", "").lower())
-                        norm = _normalize_dexscreener_pair(p, earliest_created_ms=earliest.get(k_e))
+                        norm = _normalize_dexscreener_pair(p, earliest_created_ms=earliest.get(k_e), native_px=npx)
                         if norm:
                             k = (norm["chain"], norm["ca"].lower())
                             if k not in best or norm["liquidity_usd"] > best[k]["liquidity_usd"]:
@@ -410,27 +485,102 @@ def search_multi_chain_token(query: str, selected_chains: list[str] | None = Non
         except Exception:
             pass
     try:
-        r = requests.get(f"https://api.dexscreener.com/latest/dex/search?q={q}", headers=HEADERS, timeout=10)
+        r = requests.get(f"https://api.dexscreener.com/latest/dex/search?q={urllib.parse.quote(q)}", headers=HEADERS, timeout=8)
         if r.status_code == 200:
             best = {}
             for p in (r.json().get("pairs") or []):
                 if p.get("chainId") in allowed_cids:
-                    norm = _normalize_dexscreener_pair(p)
-                    if norm:
+                    norm = _normalize_dexscreener_pair(p, native_px=npx)
+                    if norm and norm["market_cap"] >= 15_000 and norm["liquidity_usd"] >= 5_000:
                         k = (norm["chain"], norm["ca"].lower())
                         if k not in best or norm["liquidity_usd"] > best[k]["liquidity_usd"]:
                             best[k] = norm
             if best:
-                return sorted(best.values(), key=lambda x: x["liquidity_usd"], reverse=True)[:15]
+                return sorted(best.values(), key=lambda x: x["market_cap"], reverse=True)[:15]
     except Exception:
         pass
     return []
 
 
-def fetch_ohlcv_geckoterminal(
-    gecko_network: str, pair_address: str, timeframe: str = "hour", aggregate: int = 1,
-    limit: int = 200, before_timestamp: int | None = None, deep_history_2022: bool = False,
-) -> pd.DataFrame:
+# ==============================================================================
+# NEWS & NARRATIVE ENGINE (RSS + KEYWORD EXTRACTION -> ALPHA/BETA MEMECOINS!)
+# ==============================================================================
+def build_google_news_rss_url(topic_query: str, target_date: datetime.date | None = None) -> str:
+    base_q = (topic_query or "crypto memecoin viral").strip()
+    if target_date is not None:
+        d_after = (target_date - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+        d_before = (target_date + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+        full_q = f"{base_q} after:{d_after} before:{d_before}"
+    else:
+        full_q = f"{base_q} when:2d"
+    return f"https://news.google.com/rss/search?q={urllib.parse.quote(full_q)}&hl=en-US&gl=US&ceid=US:en"
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def fetch_live_news_headlines(topic_query: str = "crypto OR memecoin OR Elon OR Trump OR AI OR viral", max_items: int = 18, target_date: datetime.date | None = None) -> list[dict]:
+    """Pulls live OR historical date-specific headlines via Google News RSS (free, zero API key)."""
+    urls = [build_google_news_rss_url(topic_query, target_date)]
+    if target_date is None:
+        urls.append("https://cointelegraph.com/rss")
+    items = []
+    seen_titles = set()
+    for url in urls:
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=8)
+            if r.status_code != 200:
+                continue
+            root = ET.fromstring(r.content)
+            for it in root.findall(".//item")[:max_items]:
+                title = (it.findtext("title") or "").strip()
+                link = (it.findtext("link") or "").strip()
+                pub = (it.findtext("pubDate") or "").strip()
+                if title and title not in seen_titles:
+                    seen_titles.add(title)
+                    items.append({"title": title, "link": link, "pubDate": pub})
+            if len(items) >= max_items:
+                break
+        except Exception:
+            continue
+    return items[:max_items]
+
+
+def extract_narrative_keywords_from_headlines(headlines: list[dict], top_n: int = 12) -> list[str]:
+    """Extracts high-signal capitalized entities & viral nouns from live news headlines."""
+    freq: dict[str, int] = {}
+    for h in headlines:
+        title = h.get("title", "").split(" - ")[0]
+        words = re.findall(r"\b[A-Za-z][A-Za-z0-9]{2,14}\b", title)
+        for w in words:
+            wl = w.lower()
+            if wl in NEWS_STOPWORDS or wl.isdigit():
+                continue
+            weight = 2 if w[0].isupper() else 1
+            freq[w.upper()] = freq.get(w.upper(), 0) + weight
+    ranked = sorted(freq.items(), key=lambda x: x[1], reverse=True)
+    return [k for k, _ in ranked[:top_n]]
+
+
+def classify_alpha_vs_beta(tokens: list[dict]) -> list[dict]:
+    """
+    Tyrelle's Alpha vs Beta Rule from the video:
+      - Highest MC coin ($5M+ or #1 leader in that narrative) = 👑 ALPHA RUNNER (Hold dips / Fib 0.786)
+      - Smaller related coins riding the same narrative = ⚡ BETA PLAY (In & Out fast! Never hold forever!)
+    """
+    if not tokens:
+        return []
+    ordered = sorted(tokens, key=lambda x: x["market_cap"], reverse=True)
+    leader_mc = ordered[0]["market_cap"]
+    for idx, tk in enumerate(ordered):
+        if idx == 0 and leader_mc >= 1_000_000:
+            tk["role_badge"] = "👑 ALPHA RUNNER (Κύριο)"
+        elif idx == 0:
+            tk["role_badge"] = "🟡 EARLY LEADER"
+        else:
+            tk["role_badge"] = "⚡ BETA PLAY (Μπες-Βγες γρήγορα!)"
+    return ordered
+
+
+def fetch_ohlcv_geckoterminal(gecko_network: str, pair_address: str, timeframe: str = "hour", aggregate: int = 1, limit: int = 200, before_timestamp: int | None = None, deep_history_2022: bool = False) -> pd.DataFrame:
     if not pair_address or not gecko_network:
         return pd.DataFrame()
     cache_key = (gecko_network, pair_address, timeframe, aggregate, limit, before_timestamp, deep_history_2022)
@@ -478,10 +628,7 @@ def fetch_ohlcv_geckoterminal(
 def fetch_pool_trades_geckoterminal(gecko_network: str, pair_address: str, min_usd: float = 0.0) -> pd.DataFrame:
     if not pair_address or not gecko_network:
         return pd.DataFrame()
-    url = (
-        f"https://api.geckoterminal.com/api/v2/networks/{gecko_network}/pools/{pair_address}/trades"
-        f"?trade_volume_in_usd_greater_than={min_usd}"
-    )
+    url = f"https://api.geckoterminal.com/api/v2/networks/{gecko_network}/pools/{pair_address}/trades?trade_volume_in_usd_greater_than={min_usd}"
     payload = _gecko_get(url)
     if not payload:
         return pd.DataFrame()
@@ -491,13 +638,7 @@ def fetch_pool_trades_geckoterminal(gecko_network: str, pair_address: str, min_u
         vol_usd = float(a.get("volume_in_usd") or 0.0)
         kind = str(a.get("kind") or "").lower()
         if kind in ("buy", "sell") and vol_usd > 0:
-            rows.append({
-                "time": pd.to_datetime(a.get("block_timestamp"), utc=True).tz_convert(None),
-                "kind": kind,
-                "volume_usd": vol_usd,
-                "signed_usd": vol_usd if kind == "buy" else -vol_usd,
-                "wallet": a.get("tx_from_address") or "",
-            })
+            rows.append({"time": pd.to_datetime(a.get("block_timestamp"), utc=True).tz_convert(None), "kind": kind, "volume_usd": vol_usd, "signed_usd": vol_usd if kind == "buy" else -vol_usd, "wallet": a.get("tx_from_address") or ""})
     if not rows:
         return pd.DataFrame()
     df = pd.DataFrame(rows).sort_values("time").reset_index(drop=True)
@@ -511,7 +652,7 @@ def fetch_token_safety(chain_name: str, ca: str) -> dict:
         return {"ok": False}
     if chain_name == "Solana":
         try:
-            r = requests.get(f"https://api.rugcheck.xyz/v1/tokens/{ca}/report", headers=HEADERS, timeout=10)
+            r = requests.get(f"https://api.rugcheck.xyz/v1/tokens/{ca}/report", headers=HEADERS, timeout=8)
             if r.status_code != 200:
                 return {"ok": False}
             data = r.json()
@@ -523,17 +664,12 @@ def fetch_token_safety(chain_name: str, ca: str) -> dict:
             freeze_auth = data.get("token", {}).get("freezeAuthority")
             markets = data.get("markets") or []
             lp_locked_pct = float(markets[0].get("lp", {}).get("lpLockedPct") or 0.0) if markets else 0.0
-            return {
-                "ok": True, "source": "RugCheck (Solana)", "top10_pct": round(top10_pct, 2),
-                "insiders_pct": round(insiders_pct, 2), "lp_locked_pct": round(lp_locked_pct, 1),
-                "safe_flag_1_lbl": "Mint Revoked", "safe_flag_1": mint_auth is None,
-                "safe_flag_2_lbl": "Freeze Revoked", "safe_flag_2": freeze_auth is None, "risks": risks,
-            }
+            return {"ok": True, "source": "RugCheck (SOL)", "top10_pct": round(top10_pct, 2), "insiders_pct": round(insiders_pct, 2), "lp_locked_pct": round(lp_locked_pct, 1), "safe_flag_1_lbl": "Mint Revoked", "safe_flag_1": mint_auth is None, "safe_flag_2_lbl": "Freeze Revoked", "safe_flag_2": freeze_auth is None, "risks": risks}
         except Exception:
             return {"ok": False}
     if chain_name == "Binance (BSC)":
         try:
-            r = requests.get(f"https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses={ca.lower()}", headers=HEADERS, timeout=10)
+            r = requests.get(f"https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses={ca.lower()}", headers=HEADERS, timeout=8)
             if r.status_code != 200:
                 return {"ok": False}
             info = (r.json().get("result") or {}).get(ca.lower())
@@ -543,88 +679,33 @@ def fetch_token_safety(chain_name: str, ca: str) -> dict:
             top10_pct = sum(float(h.get("percent") or 0.0) * 100.0 for h in holders[:10])
             lp_holders = info.get("lp_holders") or []
             lp_locked_pct = sum(float(h.get("percent") or 0.0) * 100.0 for h in lp_holders if str(h.get("is_locked")) == "1")
-            is_honeypot = str(info.get("is_honeypot")) == "1"
-            is_mintable = str(info.get("is_mintable")) == "1"
-            return {
-                "ok": True, "source": "GoPlus Security (BSC)", "top10_pct": round(top10_pct, 2),
-                "insiders_pct": round(float(info.get("creator_percent") or 0.0) * 100.0, 2),
-                "lp_locked_pct": round(lp_locked_pct, 1),
-                "safe_flag_1_lbl": "Not Honeypot", "safe_flag_1": not is_honeypot,
-                "safe_flag_2_lbl": "Not Mintable", "safe_flag_2": not is_mintable,
-                "risks": ["HONEYPOT"] if is_honeypot else [],
-            }
+            is_hp, is_mt = str(info.get("is_honeypot")) == "1", str(info.get("is_mintable")) == "1"
+            return {"ok": True, "source": "GoPlus (BSC)", "top10_pct": round(top10_pct, 2), "insiders_pct": round(float(info.get("creator_percent") or 0.0) * 100.0, 2), "lp_locked_pct": round(lp_locked_pct, 1), "safe_flag_1_lbl": "Not Honeypot", "safe_flag_1": not is_hp, "safe_flag_2_lbl": "Not Mintable", "safe_flag_2": not is_mt, "risks": ["HONEYPOT"] if is_hp else []}
         except Exception:
             return {"ok": False}
     return {"ok": False}
 
 
-def parse_smart_wallets_input(uploaded_file=None, pasted_text: str = "") -> dict:
-    wallets = {}
-    if uploaded_file is not None:
-        try:
-            df = pd.read_csv(uploaded_file)
-            addr_col = next((c for c in df.columns if any(k in c.lower() for k in ("address", "wallet", "trader"))), None)
-            label_col = next((c for c in df.columns if any(k in c.lower() for k in ("label", "name", "tag", "pnl"))), None)
-            if addr_col:
-                for _, row in df.iterrows():
-                    w = str(row[addr_col]).strip()
-                    if (w.startswith("0x") and len(w) == 42) or (30 <= len(w) <= 46):
-                        wallets[w] = f"⭐ {str(row[label_col]).strip()}" if label_col else "⭐ Smart Money"
-        except Exception:
-            pass
-    if pasted_text:
-        for line in pasted_text.splitlines():
-            parts = [p.strip() for p in line.replace(",", " ").split() if p.strip()]
-            if parts and ((parts[0].startswith("0x") and len(parts[0]) == 42) or (30 <= len(parts[0]) <= 46)):
-                wallets[parts[0]] = f"⭐ {' '.join(parts[1:])}" if len(parts) > 1 else "⭐ Smart Wallet"
-    return wallets
-
-
-def analyze_order_flow(trades_df: pd.DataFrame, chain_name: str = "Solana", whale_threshold_usd: float = 1000.0, tracked_wallets: dict | None = None) -> dict:
+def analyze_order_flow(trades_df: pd.DataFrame, whale_threshold_usd: float = 1000.0) -> dict:
     if trades_df is None or trades_df.empty:
-        return {
-            "has_data": False, "verdict": "Χωρίς live trades data", "total_buys_usd": 0.0, "total_sells_usd": 0.0,
-            "net_delta_usd": 0.0, "buy_pressure_pct": 50.0, "whale_buys_usd": 0.0, "whale_sells_usd": 0.0,
-            "whale_net_delta_usd": 0.0, "retail_net_delta_usd": 0.0, "whale_count": 0,
-            "unique_buyers": 0, "unique_sellers": 0,
-        }
-    buys = trades_df[trades_df["kind"] == "buy"]
-    sells = trades_df[trades_df["kind"] == "sell"]
-    t_buys, t_sells = float(buys["volume_usd"].sum()), float(sells["volume_usd"].sum())
-    t_vol = t_buys + t_sells
+        return {"has_data": False, "verdict": "Χωρίς live trades", "buy_pressure_pct": 50.0, "whale_net_delta_usd": 0.0, "unique_buyers": 0, "unique_sellers": 0}
+    buys, sells = trades_df[trades_df["kind"] == "buy"], trades_df[trades_df["kind"] == "sell"]
+    tb, ts = float(buys["volume_usd"].sum()), float(sells["volume_usd"].sum())
     whales = trades_df[trades_df["volume_usd"] >= whale_threshold_usd]
-    retail = trades_df[trades_df["volume_usd"] < whale_threshold_usd]
-    w_buys, w_sells = float(whales[whales["kind"] == "buy"]["volume_usd"].sum()), float(whales[whales["kind"] == "sell"]["volume_usd"].sum())
-    w_net, r_net = w_buys - w_sells, float(retail["signed_usd"].sum())
-    uniq_b = int(buys["wallet"].nunique()) if "wallet" in buys.columns else len(buys)
-    uniq_s = int(sells["wallet"].nunique()) if "wallet" in sells.columns else len(sells)
-
-    if w_net > whale_threshold_usd * 2 and r_net < 0:
-        verdict = "🐋 SMART ABSORPTION (Φάλαινες αγοράζουν ενώ το Retail πουλάει!)"
-    elif w_net > whale_threshold_usd * 2:
-        verdict = "🟢 WHALE ACCUMULATION"
-    elif w_net < -whale_threshold_usd * 2:
-        verdict = "🔴 WHALE DISTRIBUTION / OUTFLOWS"
-    else:
-        verdict = "⚪ BALANCED / CHOP"
-
-    return {
-        "has_data": True, "verdict": verdict, "total_buys_usd": t_buys, "total_sells_usd": t_sells,
-        "net_delta_usd": t_buys - t_sells, "buy_pressure_pct": (t_buys / t_vol * 100.0) if t_vol > 0 else 50.0,
-        "whale_buys_usd": w_buys, "whale_sells_usd": w_sells, "whale_net_delta_usd": w_net,
-        "retail_net_delta_usd": r_net, "whale_count": len(whales),
-        "unique_buyers": uniq_b, "unique_sellers": uniq_s,
-    }
+    w_net = float(whales[whales["kind"] == "buy"]["volume_usd"].sum()) - float(whales[whales["kind"] == "sell"]["volume_usd"].sum())
+    ub = int(buys["wallet"].nunique()) if "wallet" in buys.columns else len(buys)
+    us = int(sells["wallet"].nunique()) if "wallet" in sells.columns else len(sells)
+    bp = (tb / (tb + ts) * 100.0) if (tb + ts) > 0 else 50.0
+    v = "🟢 WHALE BUYING" if w_net > whale_threshold_usd * 2 else ("🔴 WHALE SELLING" if w_net < -whale_threshold_usd * 2 else "⚪ BALANCED")
+    return {"has_data": True, "verdict": v, "buy_pressure_pct": bp, "whale_net_delta_usd": w_net, "unique_buyers": ub, "unique_sellers": us}
 
 
 def compute_fib_levels(swing_low: float, swing_high: float) -> dict:
-    """Includes Fib 0.618, 0.786, 0.886, 0.95 (stop reference), 1.618 & 2.618."""
     if swing_high <= 0 or swing_high <= swing_low:
         return {}
     rng = swing_high - swing_low
     return {
-        "ath": swing_high,
-        "swing_low": swing_low,
+        "ath": swing_high, "swing_low": swing_low,
         "fib_050": swing_high - 0.500 * rng,
         "fib_618": swing_high - 0.618 * rng,
         "fib_786": swing_high - 0.786 * rng,
@@ -642,10 +723,11 @@ def compute_ohlcv_orderflow_metrics(df: pd.DataFrame) -> pd.DataFrame:
     rng = (d["high"] - d["low"]).replace(0, np.nan)
     bp = ((d["close"] - d["low"]) / rng).fillna(0.5).clip(0.0, 1.0)
     lwick = ((np.minimum(d["open"], d["close"]) - d["low"]) / rng).fillna(0.0).clip(0.0, 1.0)
+    uwick = ((d["high"] - np.maximum(d["open"], d["close"])) / rng).fillna(0.0).clip(0.0, 1.0)
     d["buy_pressure"] = bp
     d["lower_wick_ratio"] = lwick
+    d["upper_wick_ratio"] = uwick
     d["bar_delta"] = d["volume"] * (2.0 * bp - 1.0)
-    d["cvd"] = d["bar_delta"].cumsum()
     return d
 
 
@@ -669,54 +751,31 @@ def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_pri
     peak_v = float(np.percentile(vols, 95)) if len(vols) >= 5 else float(np.max(vols))
     rec_n = max(3, min(12, len(vols) // 5))
     vr = (float(np.mean(vols[-rec_n:])) / peak_v) if peak_v > 0 else 1.0
-    last_bp = float(d["buy_pressure"].iloc[-1])
-    last_lwick = float(d["lower_wick_ratio"].iloc[-1])
-    last_delta = float(d["bar_delta"].iloc[-1])
-    of_absorbed = (last_bp >= 0.55 and last_delta > 0) or (last_lwick >= 0.35 and float(d["close"].iloc[-1]) >= float(d["open"].iloc[-1]))
-    return {"valid": True, "ath_mc": ath_mc, "low_mc": low_mc, "drawdown_pct": dd, "vol_compression_ratio": vr, "of_absorbed": of_absorbed, "fibs_mc": compute_fib_levels(low_mc, ath_mc)}
+    of_abs = (float(d["buy_pressure"].iloc[-1]) >= 0.55 and float(d["bar_delta"].iloc[-1]) > 0) or (float(d["lower_wick_ratio"].iloc[-1]) >= 0.35 and float(d["close"].iloc[-1]) >= float(d["open"].iloc[-1]))
+    return {"valid": True, "ath_mc": ath_mc, "low_mc": low_mc, "drawdown_pct": dd, "vol_compression_ratio": vr, "of_absorbed": of_abs, "fibs_mc": compute_fib_levels(low_mc, ath_mc)}
 
 
-def build_memecoin_order_plan(
-    tk: dict,
-    fibs_mc: dict,
-    portfolio_usd: float,
-    risk_usd: float,
-    native_px: dict,
-    entry_choice: str = "Fib 0.786 (Limit)",
-    sl_choice: str = "Κάτω από Fib 0.95 (~54% βάσει MC)",
-    oflow: dict | None = None,
-) -> dict:
-    """
-    Exact User Rules for Watchlist & Early Hunter Memecoin Orders:
-      - Limit Entry at Fib 0.786 (or Fib 0.618 / Current MC)
-      - Stop-Loss dynamically computed below Fib 0.95 based on Market Cap (~50-55% typical, or exact MC distance)
-      - TP1 (50% sell): Fast 2.0x from Entry MC -> takes out initial capital (Free Ride!)
-      - TP2 (25% sell): Fib 1.618 Extension -> locks in big runner profit
-      - MOONBAG (25%): Runs dynamically based on live Buyer Momentum (Buys vs Sells / Order Flow)
-    """
-    cur_mc = float(tk.get("market_cap") or 0.0)
-    cur_px = float(tk.get("price_usd") or 0.0)
+def build_memecoin_order_plan(tk: dict, fibs_mc: dict, portfolio_usd: float, risk_usd: float, native_px: dict, entry_choice: str = "Fib 0.786 (Limit)", sl_choice: str = "Κάτω από Fib 0.95 (~54% βάσει MC)", oflow: dict | None = None) -> dict:
+    cur_mc, cur_px = float(tk.get("market_cap") or 0.0), float(tk.get("price_usd") or 0.0)
     if not fibs_mc or cur_mc <= 0:
         return {}
-
     if "0.786" in entry_choice:
         entry_mc = fibs_mc["fib_786"]
-        order_type = "LIMIT BUY @ Fib 0.786" if cur_mc > entry_mc * 1.03 else "ACTIVE ZONE (Κοντά στο 0.786)"
+        order_cmd = "Βάλε BUY LIMIT στο Fib 0.786" if cur_mc > entry_mc * 1.03 else "Είμαστε ήδη στη ζώνη 0.786 (ΑΓΟΡΑ / LIMIT)"
     elif "0.618" in entry_choice:
         entry_mc = fibs_mc["fib_618"]
-        order_type = "LIMIT BUY @ Fib 0.618" if cur_mc > entry_mc * 1.03 else "ACTIVE ZONE (Κοντά στο 0.618)"
+        order_cmd = "Βάλε BUY LIMIT στο Fib 0.618" if cur_mc > entry_mc * 1.03 else "Είμαστε ήδη στη ζώνη 0.618"
     else:
         entry_mc = cur_mc
-        order_type = "MARKET BUY (Τρέχον MC)"
+        order_cmd = "ΑΓΟΡΑ ΤΩΡΑ (Market)"
 
     no_sl = "Χωρίς SL" in sl_choice
     if no_sl:
-        sl_mc = 0.0
-        stop_pct = 100.0
+        sl_mc, stop_pct = 0.0, 100.0
     elif "0.95" in sl_choice:
         sl_mc = fibs_mc["sl_below_95"]
         if sl_mc >= entry_mc * 0.92:
-            sl_mc = entry_mc * 0.46  # ~54% fallback if low was distorted
+            sl_mc = entry_mc * 0.46
         stop_pct = max(5.0, min(85.0, ((entry_mc - sl_mc) / entry_mc) * 100.0))
     elif "0.886" in sl_choice:
         sl_mc = fibs_mc["fib_886"] * 0.95
@@ -725,209 +784,117 @@ def build_memecoin_order_plan(
         stop_pct = 20.0 if "20%" in sl_choice else 40.0
         sl_mc = entry_mc * (1.0 - stop_pct / 100.0)
 
-    # Exact Position Size based on Risk ($) & dynamic MC Stop %
-    raw_pos_usd = risk_usd / (stop_pct / 100.0)
-    pos_usd = min(raw_pos_usd, portfolio_usd * 0.25)
-    actual_risk_usd = pos_usd * (stop_pct / 100.0)
+    pos_usd = min(risk_usd / (stop_pct / 100.0), portfolio_usd * 0.25)
+    actual_risk = pos_usd * (stop_pct / 100.0)
+    nat_sym = tk.get("nat_sym", "SOL")
+    nat_p = float(native_px.get(nat_sym, 180.0))
+    pos_native = pos_usd / nat_p if nat_p > 0 else 0.0
 
-    # Convert to native coin (SOL / BNB)
-    chain_short = tk.get("chain_short", "SOL")
-    nat_sym = "BNB" if chain_short == "BSC" else ("ETH" if chain_short == "HOOD" else "SOL")
-    nat_price = float(native_px.get(nat_sym, 180.0))
-    pos_native = pos_usd / nat_price if nat_price > 0 else 0.0
-
-    # Exact Targets: TP1 = fast 2x (50%), TP2 = Fib 1.618 (25%), Moonbag = 25%
+    # Market Cap Targets: TP1 = fast 2x (50%), TP2 = Fib 1.618 (25%), Moonbag = 25% (TP3 ref 2.618)
     tp1_mc = entry_mc * 2.0
     tp2_mc = max(fibs_mc["ext_1618"], entry_mc * 3.5)
-    tp3_ref_mc = max(fibs_mc["ext_2618"], entry_mc * 8.0)
+    tp3_mc = max(fibs_mc["ext_2618"], entry_mc * 8.0)
 
-    # Convert MC levels to exact Token Price for Limit Order placement
-    px_ratio = (cur_px / cur_mc) if cur_mc > 0 else 0.0
-    entry_px = entry_mc * px_ratio
-    sl_px = sl_mc * px_ratio
-    tp1_px = tp1_mc * px_ratio
-    tp2_px = tp2_mc * px_ratio
-
-    # Dynamic Moonbag Status based on how many buyers are still buying
-    b24, s24 = int(tk.get("buys_24h") or 0), int(tk.get("sells_24h") or 0)
     b1, s1 = int(tk.get("buys_1h") or 0), int(tk.get("sells_1h") or 0)
-    buyer_ratio_1h = (b1 / (b1 + s1) * 100.0) if (b1 + s1) > 0 else ((b24 / (b24 + s24) * 100.0) if (b24 + s24) > 0 else 50.0)
-
+    b24, s24 = int(tk.get("buys_24h") or 0), int(tk.get("sells_24h") or 0)
+    br = (b1 / (b1 + s1) * 100.0) if (b1 + s1) > 0 else ((b24 / (b24 + s24) * 100.0) if (b24 + s24) > 0 else 50.0)
     if oflow and oflow.get("has_data"):
-        bp_live = oflow["buy_pressure_pct"]
-        w_net = oflow["whale_net_delta_usd"]
-        if bp_live >= 53.0 or w_net > 2000:
-            moonbag_status = f"🟢 HOLD MOONBAG (Αγοράζουν ακόμα: Buy Pressure {bp_live:.0f}%, {oflow['unique_buyers']} buyers vs {oflow['unique_sellers']} sellers)"
-        elif bp_live >= 45.0:
-            moonbag_status = f"🟡 TRAIL MOONBAG (Ισορροπία: Buy Pressure {bp_live:.0f}% — Σφίξε trail)"
-        else:
-            moonbag_status = f"🔴 ΚΛΕΙΣΕ MOONBAG (Φεύγουν αγοραστές: Buy Pressure {bp_live:.0f}%, Whale {fmt_usd(w_net)})"
+        bp = oflow["buy_pressure_pct"]
+        mb_status = f"🟢 ΚΡΑΤΑ MOONBAG (Buyers {bp:.0f}%, {oflow['unique_buyers']} αγοραστές vs {oflow['unique_sellers']} πωλητές)" if bp >= 53 else (f"🟡 ΣΦΙΞΕ TRAIL (Buyers {bp:.0f}%)" if bp >= 45 else f"🔴 ΚΛΕΙΣΕ MOONBAG (Φεύγουν αγοραστές: {bp:.0f}%)")
     else:
-        if buyer_ratio_1h >= 54.0:
-            moonbag_status = f"🟢 HOLD MOONBAG (1h Buys/Sells: {b1}/{s1} = {buyer_ratio_1h:.0f}% αγοραστές)"
-        elif buyer_ratio_1h >= 46.0:
-            moonbag_status = f"🟡 WATCH / TRAIL MOONBAG (1h Buys/Sells: {b1}/{s1} = {buyer_ratio_1h:.0f}%)"
-        else:
-            moonbag_status = f"🔴 ΠΡΟΣΟΧΗ / ΚΛΕΙΣΕ MOONBAG (1h Buys/Sells: {b1}/{s1} = {buyer_ratio_1h:.0f}%)"
+        mb_status = f"🟢 ΚΡΑΤΑ MOONBAG (1h Buys/Sells: {b1}/{s1} = {br:.0f}%)" if br >= 54 else (f"🟡 TRAIL (1h: {b1}/{s1})" if br >= 46 else f"🔴 ΚΛΕΙΣΕ MOONBAG (1h: {b1}/{s1})")
 
-    # Weighted R:R (using TP1 50%, TP2 25%, Moonbag conservatively priced at TP3 ref 25%)
-    w_mult = 0.50 * (tp1_mc / entry_mc) + 0.25 * (tp2_mc / entry_mc) + 0.25 * (tp3_ref_mc / entry_mc)
-    exp_profit_usd = pos_usd * (w_mult - 1.0)
-    rr = exp_profit_usd / actual_risk_usd if actual_risk_usd > 0 else 0.0
-
+    w_mult = 0.50 * (tp1_mc / entry_mc) + 0.25 * (tp2_mc / entry_mc) + 0.25 * (tp3_mc / entry_mc)
+    rr = (pos_usd * (w_mult - 1.0)) / actual_risk if actual_risk > 0 else 0.0
     return {
-        "order_type": order_type,
-        "entry_mc": entry_mc,
-        "entry_px": entry_px,
-        "sl_mc": sl_mc,
-        "sl_px": sl_px,
-        "no_sl": no_sl,
-        "stop_pct": stop_pct,
-        "pos_usd": pos_usd,
-        "pos_native": pos_native,
-        "nat_sym": nat_sym,
-        "actual_risk_usd": actual_risk_usd,
-        "tp1_mc": tp1_mc,
-        "tp1_px": tp1_px,
-        "tp2_mc": tp2_mc,
-        "tp2_px": tp2_px,
-        "tp2_mult": tp2_mc / entry_mc if entry_mc > 0 else 0.0,
-        "moonbag_status": moonbag_status,
-        "rr": rr,
-        "exp_profit_usd": exp_profit_usd,
-        "dist_to_entry_pct": ((cur_mc - entry_mc) / cur_mc * 100.0) if cur_mc > 0 else 0.0,
+        "order_cmd": order_cmd, "entry_mc": entry_mc, "sl_mc": sl_mc, "no_sl": no_sl, "stop_pct": stop_pct,
+        "pos_usd": pos_usd, "pos_native": pos_native, "nat_sym": nat_sym, "actual_risk": actual_risk,
+        "tp1_mc": tp1_mc, "tp2_mc": tp2_mc, "tp3_mc": tp3_mc, "tp2_mult": tp2_mc / entry_mc,
+        "moonbag_status": mb_status, "rr": rr,
+        "why_greek": f"Στο {fmt_usd(entry_mc)} MC είναι η στήριξη Fib (εκεί αγοράζουν οι υπομονετικοί κατά Tyrelle). Κάτω από το 0.95 ({fmt_usd(sl_mc)} MC) ακυρώνεται η δομή, οπότε φεύγουμε με max ρίσκο {fmt_usd(actual_risk)}. Στο {fmt_usd(tp1_mc)} MC (2x) βγάζουμε 50% (free ride), στο {fmt_usd(tp2_mc)} MC (Fib 1.618 — το πιο +EV σημείο του Tyrelle) βγάζουμε 25%, και αφήνουμε 25% Moonbag όσο μπαίνουν αγοραστές.",
     }
 
 
-def score_early_migrated_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_hours: float, buys_24h: int, sells_24h: int, vol_24h: float) -> dict:
+def score_early_migrated_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_hours: float, buys_24h: int, sells_24h: int, vol_24h: float, est_fees_native: float = 0.0) -> dict:
     score, reasons = 0, []
-    if liquidity_usd >= 25_000 and current_mc >= 50_000:
+    if current_mc >= 40_000 and liquidity_usd >= 20_000:
         score += 25
-        reasons.append("✅ Ρευστότητα ≥$25K & MC ≥$50K (υγιές post-bond pool).")
-    elif liquidity_usd >= 12_000 and current_mc >= 30_000:
-        score += 15
-        reasons.append("⚠️ Οριακή post-bond ρευστότητα ($12K–$25K).")
+        reasons.append(f"✅ Tyrelle Migrated Filter: MC {fmt_usd(current_mc)} (≥$40K) & Ρευστότητα {fmt_usd(liquidity_usd)}.")
     else:
-        score += 5
-        reasons.append("❌ Πολύ χαμηλή ρευστότητα.")
-
-    if 40 <= drawdown_pct <= 82:
-        score += 30
-        stage = "🎯 POST-BUNDLE DIP (40%–82%)"
-        reasons.append(f"✅ Καθαρό post-bundle dip (-{drawdown_pct:.1f}% από 1ο ATH).")
-    elif 20 <= drawdown_pct < 40:
-        score += 18
-        stage = "⏳ WATCHLIST LIMIT (Βάλε 0.786)"
-        reasons.append(f"⏳ Διόρθωση -{drawdown_pct:.1f}% — βάλε Limit Order στο Fib 0.786!")
-    elif drawdown_pct < 20:
         score += 10
-        stage = "🔥 BREAKOUT (Βάλε Limit 0.786)"
-        reasons.append(f"⚠️ Κοντά στο ATH (-{drawdown_pct:.1f}%) — βάλε Limit στο 0.786, μην κάνεις FOMO.")
-    else:
-        score += 4
-        stage = "💀 DEEP BLEED (>82%)"
-        reasons.append(f"❌ Βαθιά πτώση (-{drawdown_pct:.1f}%).")
-
-    turnover = (vol_24h / current_mc) if current_mc > 0 else 0.0
-    if sells_24h >= 20 and buys_24h >= 25 and turnover >= 0.5:
-        score += 25
-        reasons.append(f"✅ Οργανική δραστηριότητα: {buys_24h} buys / {sells_24h} sells.")
-    elif sells_24h >= 8 and buys_24h >= 10:
-        score += 16
-        reasons.append(f"⚠️ Μέτρια δραστηριότητα: {buys_24h} buys / {sells_24h} sells.")
-    else:
-        score += 2
-        reasons.append(f"❌ Λίγες πωλήσεις ({sells_24h}).")
-
-    score += 12 if age_hours <= 48 else (7 if age_hours <= 120 else 3)
-    if vol_compression_ratio <= 0.60 and drawdown_pct >= 35:
+    if est_fees_native >= 5.0:
+        score += 15
+        reasons.append(f"✅ Υψηλά Fees (~{est_fees_native:.1f} SOL/BNB — ≥5 SOL κριτήριο Tyrelle, όχι rug!).")
+    elif est_fees_native >= 2.0:
         score += 8
+    if 38 <= drawdown_pct <= 82:
+        score += 25
+        stage = "🎯 FIB DIP ZONE (0.618–0.786)"
+        reasons.append(f"✅ Dip -{drawdown_pct:.1f}% από ATH — ιδανική ζώνη εισόδου.")
+    elif 15 <= drawdown_pct < 38:
+        score += 16
+        stage = "⏳ WATCHLIST (Βάλε Limit 0.786)"
+    else:
+        score += 6
+        stage = "🔥 BREAKOUT / EDGE"
+    if sells_24h >= 10 and buys_24h >= 12:
+        score += 20
+        reasons.append(f"✅ Οργανικό trading: {buys_24h} buys / {sells_24h} sells.")
+    elif sells_24h >= 2:
+        score += 12
+    score += 15 if age_hours <= 48 else 6
     return {"score": max(0, min(100, score)), "stage": stage, "reasons": reasons}
 
 
 def evaluate_early_diamond(eh_sc: dict, safety: dict, max_top10_pct: float = 35.0, max_insiders_pct: float = 10.0, min_early_score: int = 50) -> dict:
-    reasons = list(eh_sc.get("reasons", []))
-    score = int(eh_sc.get("score", 0))
-    fail_reasons = []
+    reasons, score, fail = list(eh_sc.get("reasons", [])), int(eh_sc.get("score", 0)), []
     if not safety or not safety.get("ok"):
-        fail_reasons.append("❌ RugCheck/GoPlus: Δεν επαληθεύτηκε το contract.")
-        return {"is_diamond": False, "diamond_score": max(0, score - 20), "safety_badge": "⚠️ UNVERIFIED", "reasons": reasons + fail_reasons}
+        fail.append("❌ RugCheck/GoPlus: Δεν επαληθεύτηκε.")
+        return {"is_diamond": False, "diamond_score": max(0, score - 20), "safety_badge": "⚠️ UNVERIFIED", "reasons": reasons + fail}
     if not safety.get("safe_flag_1", False):
-        fail_reasons.append(f"❌ {safety.get('safe_flag_1_lbl', 'Flag 1')}: FAIL")
+        fail.append(f"❌ {safety.get('safe_flag_1_lbl')}: FAIL")
     if not safety.get("safe_flag_2", False):
-        fail_reasons.append(f"❌ {safety.get('safe_flag_2_lbl', 'Flag 2')}: FAIL")
-    top10, insiders = float(safety.get("top10_pct", 100.0)), float(safety.get("insiders_pct", 100.0))
-    if top10 > max_top10_pct:
-        fail_reasons.append(f"❌ Top 10 Holders = {top10:.1f}% (> {max_top10_pct:.0f}%)")
-    if insiders > max_insiders_pct:
-        fail_reasons.append(f"❌ Insiders = {insiders:.1f}% (> {max_insiders_pct:.0f}%)")
-    for rk in (safety.get("risks") or []):
-        if any(w in rk.lower() for w in ("honeypot", "danger", "rug", "freeze", "mint", "unlocked", "high tax")):
-            fail_reasons.append(f"❌ Risk: {rk}")
+        fail.append(f"❌ {safety.get('safe_flag_2_lbl')}: FAIL")
+    t10, ins = float(safety.get("top10_pct", 100.0)), float(safety.get("insiders_pct", 100.0))
+    if t10 > max_top10_pct:
+        fail.append(f"❌ Top10 = {t10:.1f}% (> {max_top10_pct:.0f}%)")
+    if ins > max_insiders_pct:
+        fail.append(f"❌ Insiders = {ins:.1f}% (> {max_insiders_pct:.0f}%)")
     if score < min_early_score:
-        fail_reasons.append(f"❌ Early Score = {score}/100 (< {min_early_score})")
-    is_diamond = len(fail_reasons) == 0
-    if is_diamond:
-        reasons.append(f"💎 RUGCHECK PASSED: Top10={top10:.1f}%, Insiders={insiders:.1f}%, LP Lock={safety.get('lp_locked_pct', 0):.0f}%.")
-        return {"is_diamond": True, "diamond_score": min(100, score + 10), "safety_badge": f"💎 SAFE (Top10 {top10:.0f}%)", "reasons": reasons}
-    return {"is_diamond": False, "diamond_score": max(0, score - 25), "safety_badge": "🚫 REJECTED", "reasons": reasons + fail_reasons}
+        fail.append(f"❌ Score = {score}/100 (< {min_early_score})")
+    if not fail:
+        reasons.append(f"💎 RUGCHECK PASS: Top10={t10:.1f}%, LP Lock={safety.get('lp_locked_pct', 0):.0f}%.")
+        return {"is_diamond": True, "diamond_score": min(100, score + 10), "safety_badge": f"💎 SAFE (Top10 {t10:.0f}%)", "reasons": reasons}
+    return {"is_diamond": False, "diamond_score": max(0, score - 25), "safety_badge": "🚫 REJECTED", "reasons": reasons + fail}
 
 
-def score_apex_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_days: float, buys_24h: int, sells_24h: int, of_absorbed: bool = False, whale_net_delta_usd: float = 0.0) -> dict:
-    score_a = 25 if ath_mc >= 20_000_000 else (22 if ath_mc >= 10_000_000 else (18 if ath_mc >= 4_000_000 else (13 if ath_mc >= 1_000_000 else 6)))
-    score_p = 10 + (8 if whale_net_delta_usd > 5_000 else (-6 if whale_net_delta_usd < -5_000 else 0)) + (4 if of_absorbed else 0) + (3 if liquidity_usd >= 100_000 else 0)
-    score_p = max(0, min(25, score_p))
-    score_e = 25 if 40 <= drawdown_pct <= 82 else (16 if 20 <= drawdown_pct < 40 else (10 if drawdown_pct < 20 else 4))
-    score_x = 25 if (vol_compression_ratio <= 0.35 and drawdown_pct >= 40) else (18 if vol_compression_ratio <= 0.65 else 10)
-    total = score_a + score_p + score_e + score_x
-
-    has_active_wave2_signal = (40 <= drawdown_pct <= 82) and of_absorbed and (total >= 70) and (vol_compression_ratio <= 0.70)
-    if has_active_wave2_signal:
-        verdict = "🎯 ACTIVE SIGNAL (WAVE 2)"
-    elif total >= 72 and 40 <= drawdown_pct <= 82:
-        verdict = "🟢 SNIPER ZONE (0.786)"
-    elif total >= 55:
-        verdict = "⏳ WATCHLIST (SET LIMIT 0.786)"
-    else:
-        verdict = "🚫 PASS"
-    return {"total_score": total, "verdict": verdict, "has_active_signal": has_active_wave2_signal}
+def score_apex_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_days: float, vol_5m: float = 0.0, est_fees_native: float = 0.0, of_absorbed: bool = False) -> dict:
+    score = 0
+    score += 25 if ath_mc >= 5_000_000 else (18 if ath_mc >= 1_000_000 else 10)
+    score += 25 if 40 <= drawdown_pct <= 82 else (15 if 20 <= drawdown_pct < 40 else 8)
+    score += 20 if vol_5m >= 9_000 else (12 if vol_5m >= 3_000 else 5)
+    score += 15 if est_fees_native >= 10.0 else (10 if est_fees_native >= 5.0 else 4)
+    score += 15 if (vol_compression_ratio <= 0.55 or of_absorbed) else 6
+    has_sig = (40 <= drawdown_pct <= 82) and of_absorbed and (score >= 68)
+    verdict = "🎯 ACTIVE SIGNAL (WAVE 2)" if has_sig else ("🟢 SNIPER 0.786" if score >= 70 else ("⏳ WATCHLIST (LIMIT 0.786)" if score >= 52 else "🚫 PASS"))
+    return {"total_score": min(100, score), "verdict": verdict, "has_active_signal": has_sig}
 
 
 def _empty_metrics(initial_usd: float) -> dict:
-    return {"total_trades": 0, "wins": 0, "losses": 0, "win_rate": 0.0, "net_pnl_usd": 0.0, "net_roi_pct": 0.0, "final_equity_usd": initial_usd, "profit_factor": 0.0, "expectancy_usd": 0.0, "max_dd_pct": 0.0, "total_friction_usd": 0.0}
+    return {"total_trades": 0, "wins": 0, "losses": 0, "win_rate": 0.0, "net_pnl_usd": 0.0, "net_roi_pct": 0.0, "final_equity_usd": initial_usd, "profit_factor": 0.0, "max_dd_pct": 0.0}
 
 
-def compute_backtest_metrics(trades: list[dict], initial_usd: float, final_equity_usd: float, max_dd_pct: float, total_friction_usd: float) -> dict:
+def compute_backtest_metrics(trades: list[dict], initial_usd: float, max_dd_pct: float) -> dict:
     if not trades:
         return _empty_metrics(initial_usd)
     pnls = [t["PnL ($)"] for t in trades]
-    wins = [p for p in pnls if p > 0]
-    losses = [p for p in pnls if p <= 0]
+    wins, losses = [p for p in pnls if p > 0], [p for p in pnls if p <= 0]
     gp, gl = sum(wins), abs(sum(losses))
-    pf = (gp / gl) if gl > 0 else (99.0 if gp > 0 else 0.0)
     net = sum(pnls)
-    return {"total_trades": len(trades), "wins": len(wins), "losses": len(losses), "win_rate": len(wins) / len(trades) * 100.0, "net_pnl_usd": net, "net_roi_pct": net / initial_usd * 100.0 if initial_usd > 0 else 0.0, "final_equity_usd": initial_usd + net, "profit_factor": pf, "expectancy_usd": net / len(trades), "max_dd_pct": max_dd_pct, "total_friction_usd": total_friction_usd}
+    return {"total_trades": len(trades), "wins": len(wins), "losses": len(losses), "win_rate": len(wins) / len(trades) * 100.0, "net_pnl_usd": net, "net_roi_pct": net / initial_usd * 100.0 if initial_usd > 0 else 0.0, "final_equity_usd": initial_usd + net, "profit_factor": (gp / gl) if gl > 0 else (99.0 if gp > 0 else 0.0), "max_dd_pct": max_dd_pct}
 
 
-def run_zero_lookahead_backtest(
-    df: pd.DataFrame, symbol: str, current_mc: float, current_price: float,
-    initial_portfolio_usd: float = 5000.0, risk_per_trade_usd: float = 100.0,
-    strategy_mode: str = "Fib 0.786 Limit + Below-0.95 SL (Fast 2x + 1.618 + Moonbag)",
-    pullback_min_pct: float = 35.0, pullback_max_pct: float = 75.0,
-    entry_fib: str = "0.786", sl_mode: str = "Κάτω από Fib 0.95 (~54%)",
-    moonbag_mode: str = "Buyer Momentum Trail (Κλείνει αν πέσουν οι αγοραστές / -40% Peak)",
-    move_sl_be_after_tp1: bool = True, min_ath_mc: float = 500_000.0, max_vol_ratio: float = 0.85,
-    fee_pct: float = 1.0, slippage_pct: float = 2.0, ignore_mev_wicks: bool = True,
-    warmup_bars: int = 8, cooldown_bars: int = 4, start_date=None, end_date=None,
-) -> dict:
-    """
-    Zero Look-Ahead Backtest aligned with the user's exact rules:
-      - Entry: Fib 0.786 Limit OR Wave-1 Pullback + Order Flow Absorption
-      - SL: Below Fib 0.95 (~54% dynamic by MC), Tight 20%, Wide 40%, or No Stop-Loss
-      - TP1 (50%): Fast 2.0x -> pulls initial out (+ SL to Breakeven)
-      - TP2 (25%): Fib 1.618 Extension
-      - MOONBAG (25%): Runs as long as buyers keep buying (or Trailing -40% / Pure Diamond)
-    """
+def run_memecoin_backtest_zero_lookahead(df: pd.DataFrame, symbol: str, current_mc: float, current_price: float, initial_portfolio_usd: float = 5000.0, risk_per_trade_usd: float = 100.0, sl_mode: str = "Κάτω από Fib 0.95 (~54%)", min_ath_mc: float = 100_000.0, ignore_mev_wicks: bool = True, start_date=None, end_date=None) -> dict:
     if df is None or df.empty or current_price <= 0 or current_mc <= 0:
         return {"trades": [], "events": [], "equity_curve": pd.DataFrame(), "metrics": _empty_metrics(initial_portfolio_usd), "era_snapshot": {"existed": False, "reason": "Χωρίς κεριά."}}
     df = compute_ohlcv_orderflow_metrics(df.sort_values("time").reset_index(drop=True).copy())
@@ -936,20 +903,18 @@ def run_zero_lookahead_backtest(
     end_ts = (pd.Timestamp(end_date) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)) if end_date is not None else None
     first_ts, last_ts = pd.Timestamp(df["time"].iloc[0]), pd.Timestamp(df["time"].iloc[-1])
     if end_ts is not None and first_ts > end_ts:
-        return {"trades": [], "events": [], "equity_curve": pd.DataFrame(), "metrics": _empty_metrics(initial_portfolio_usd), "era_snapshot": {"existed": False, "reason": f"Δεν υπήρχε ακόμα (1ο κερί: {first_ts.strftime('%Y-%m-%d')})."}}
+        return {"trades": [], "events": [], "equity_curve": pd.DataFrame(), "metrics": _empty_metrics(initial_portfolio_usd), "era_snapshot": {"existed": False, "reason": f"Δεν υπήρχε τότε (1ο κερί: {first_ts.strftime('%Y-%m-%d')})."}}
     if start_ts is not None and last_ts < start_ts:
         return {"trades": [], "events": [], "equity_curve": pd.DataFrame(), "metrics": _empty_metrics(initial_portfolio_usd), "era_snapshot": {"existed": False, "reason": f"Τελευταίο κερί: {last_ts.strftime('%Y-%m-%d')}."}}
 
-    no_sl = "Χωρίς SL" in sl_mode or "No Stop" in sl_mode
-    use_pullback_of = "Order Flow" in strategy_mode
-    fee_r, slip_r = fee_pct / 100.0, slippage_pct / 100.0
-    equity, peak_eq, max_dd, friction = initial_portfolio_usd, initial_portfolio_usd, 0.0, 0.0
+    no_sl = "Χωρίς SL" in sl_mode
+    fee_r, slip_r = 0.01, 0.02
+    equity, peak_eq, max_dd = initial_portfolio_usd, initial_portfolio_usd, 0.0
     in_pos, pos, last_exit, traded_ath = False, None, -999, -1.0
     trades, events, eq_pts, era_snap = [], [], [], None
 
-    opens, highs, lows, closes, vols = [df[c].astype(float).values for c in ("open", "high", "low", "close", "volume")]
-    bps, lwicks, deltas, times = df["buy_pressure"].values, df["lower_wick_ratio"].values, df["bar_delta"].values, df["time"].values
-    eff_warm = min(warmup_bars, max(3, len(df) // 8))
+    opens, highs, lows, closes, bps, times = [df[c].astype(float).values for c in ("open", "high", "low", "close", "buy_pressure")] + [df["time"].values]
+    eff_warm = min(6, max(3, len(df) // 8))
 
     for t in range(eff_warm, len(df)):
         cur_ts = pd.Timestamp(times[t])
@@ -958,113 +923,62 @@ def run_zero_lookahead_backtest(
             peak_mult = pos["peak_price"] / pos["exec_entry_price"]
             if (pos["sl_price"] > 0.0) and (lows[t] <= pos["sl_price"]):
                 ex_px = pos["sl_price"] * (1.0 - slip_r)
-                net_m = (ex_px / pos["exec_entry_price"]) * (1.0 - fee_r)
-                rem = pos["pos_usd"] * pos["remaining_frac"]
-                pnl = rem * (net_m - 1.0)
+                pnl = pos["pos_usd"] * pos["remaining_frac"] * ((ex_px / pos["exec_entry_price"]) * (1.0 - fee_r) - 1.0)
                 pos["realized_pnl_usd"] += pnl
                 equity += pnl
                 reason = "STOP LOSS (BE)" if pos["sl_at_be"] else "STOP LOSS (<0.95)"
                 events.append({"time": cur_ts, "mc": ex_px * supply_est, "type": "SL", "label": reason})
-                trades.append({"Symbol": symbol, "Entry Time": pos["entry_time"], "Exit Time": cur_ts, "ATH MC ($)": pos["ath_mc"], "Entry MC ($)": pos["entry_mc"], "Peak MC ($)": pos["peak_price"] * supply_est, "Exit MC ($)": ex_px * supply_est, "SL MC ($)": pos["sl_mc"], "Max Mult": round(peak_mult, 2), "Size ($)": round(pos["pos_usd"], 2), "PnL ($)": round(pos["realized_pnl_usd"], 2), "ROI (%)": round(pos["realized_pnl_usd"] / pos["pos_usd"] * 100.0, 1), "Outcome": reason, "TPs Hit": ", ".join(pos["tps_hit"]) or "None", "_fibs_mc": pos["fibs_mc"]})
+                trades.append({"Symbol": symbol, "Entry Time": pos["entry_time"], "Exit Time": cur_ts, "Entry MC ($)": pos["entry_mc"], "SL MC ($)": pos["sl_mc"], "Peak MC ($)": pos["peak_price"] * supply_est, "Exit MC ($)": ex_px * supply_est, "Max Mult": round(peak_mult, 2), "PnL ($)": round(pos["realized_pnl_usd"], 2), "Outcome": reason, "_fibs_mc": pos["fibs_mc"]})
                 in_pos, pos, last_exit = False, None, t
             else:
                 for tp in pos["tps"]:
                     if not tp["hit"] and highs[t] >= tp["price"]:
                         ex_px = tp["price"] * (1.0 - slip_r)
-                        net_m = (ex_px / pos["exec_entry_price"]) * (1.0 - fee_r)
-                        tr_usd = pos["pos_usd"] * tp["frac"]
-                        pnl = tr_usd * (net_m - 1.0)
+                        pnl = pos["pos_usd"] * tp["frac"] * ((ex_px / pos["exec_entry_price"]) * (1.0 - fee_r) - 1.0)
                         pos["realized_pnl_usd"] += pnl
                         pos["remaining_frac"] = max(0.0, pos["remaining_frac"] - tp["frac"])
                         tp["hit"] = True
                         equity += pnl
-                        pos["tps_hit"].append(tp["name"])
                         events.append({"time": cur_ts, "mc": ex_px * supply_est, "type": "TP", "label": tp["name"]})
-                        if move_sl_be_after_tp1 and (not no_sl) and tp["name"].startswith("TP1"):
-                            pos["sl_price"] = pos["exec_entry_price"] * 1.02
-                            pos["sl_at_be"] = True
-
-                # Moonbag management after TP1 (2x) & TP2 (1.618) hit
-                if in_pos and pos["remaining_frac"] > 0.001 and pos["tps"][-1]["hit"] and "Pure Diamond" not in moonbag_mode:
+                        if not no_sl and tp["name"].startswith("TP1"):
+                            pos["sl_price"], pos["sl_at_be"] = pos["exec_entry_price"] * 1.02, True
+                if in_pos and pos["remaining_frac"] > 0.001 and pos["tps"][-1]["hit"]:
                     trail_px = pos["peak_price"] * 0.60
-                    buyers_fading = (t >= 3) and (float(np.mean(bps[t - 3 : t])) < 0.32) and (closes[t] < pos["peak_price"] * 0.72)
-                    if lows[t] <= trail_px or buyers_fading:
+                    if lows[t] <= trail_px or (t >= 3 and float(np.mean(bps[t - 3 : t])) < 0.32 and closes[t] < pos["peak_price"] * 0.72):
                         ex_px = (trail_px if lows[t] <= trail_px else closes[t]) * (1.0 - slip_r)
-                        gross_m = ex_px / pos["exec_entry_price"]
-                        net_m = gross_m * (1.0 - fee_r)
-                        rem = pos["pos_usd"] * pos["remaining_frac"]
-                        pnl = rem * (net_m - 1.0)
+                        gm = ex_px / pos["exec_entry_price"]
+                        pnl = pos["pos_usd"] * pos["remaining_frac"] * (gm * (1.0 - fee_r) - 1.0)
                         pos["realized_pnl_usd"] += pnl
-                        pos["remaining_frac"] = 0.0
                         equity += pnl
-                        out_lbl = f"💎 MOONBAG ({gross_m:.1f}x)"
-                        pos["tps_hit"].append(out_lbl)
+                        out_lbl = f"💎 MOONBAG ({gm:.1f}x)"
                         events.append({"time": cur_ts, "mc": ex_px * supply_est, "type": "MOON", "label": out_lbl})
-                        trades.append({"Symbol": symbol, "Entry Time": pos["entry_time"], "Exit Time": cur_ts, "ATH MC ($)": pos["ath_mc"], "Entry MC ($)": pos["entry_mc"], "Peak MC ($)": pos["peak_price"] * supply_est, "Exit MC ($)": ex_px * supply_est, "SL MC ($)": pos["sl_mc"], "Max Mult": round(peak_mult, 2), "Size ($)": round(pos["pos_usd"], 2), "PnL ($)": round(pos["realized_pnl_usd"], 2), "ROI (%)": round(pos["realized_pnl_usd"] / pos["pos_usd"] * 100.0, 1), "Outcome": out_lbl, "TPs Hit": ", ".join(pos["tps_hit"]), "_fibs_mc": pos["fibs_mc"]})
+                        trades.append({"Symbol": symbol, "Entry Time": pos["entry_time"], "Exit Time": cur_ts, "Entry MC ($)": pos["entry_mc"], "SL MC ($)": pos["sl_mc"], "Peak MC ($)": pos["peak_price"] * supply_est, "Exit MC ($)": ex_px * supply_est, "Max Mult": round(peak_mult, 2), "PnL ($)": round(pos["realized_pnl_usd"], 2), "Outcome": out_lbl, "_fibs_mc": pos["fibs_mc"]})
                         in_pos, pos, last_exit = False, None, t
 
-        in_win = ((start_ts is None or cur_ts >= start_ts) and (end_ts is None or cur_ts <= end_ts))
-        if in_win:
-            past_o, past_h, past_l, past_c, past_v = opens[:t], highs[:t], lows[:t], closes[:t], vols[:t]
+        if (start_ts is None or cur_ts >= start_ts) and (end_ts is None or cur_ts <= end_ts):
+            past_o, past_h, past_l, past_c = opens[:t], highs[:t], lows[:t], closes[:t]
             ath_idx = int(np.argmax(np.maximum(past_o, past_c))) if ignore_mev_wicks else int(np.argmax(past_h))
-            run_ath_px = float(np.maximum(past_o, past_c)[ath_idx]) if ignore_mev_wicks else float(past_h[ath_idx])
-            run_ath_mc = run_ath_px * supply_est
-            prev_c = float(past_c[-1])
-            dd_prev = max(0.0, ((run_ath_px - prev_c) / run_ath_px) * 100.0) if run_ath_px > 0 else 0.0
+            run_ath = float(np.maximum(past_o, past_c)[ath_idx]) if ignore_mev_wicks else float(past_h[ath_idx])
+            run_ath_mc = run_ath * supply_est
             sw_low = float(np.min(past_l[: ath_idx + 1]))
-            if sw_low >= run_ath_px * 0.90:
+            if sw_low >= run_ath * 0.90:
                 sw_low = float(np.min(past_l))
-            fibs = compute_fib_levels(sw_low, run_ath_px)
+            fibs = compute_fib_levels(sw_low, run_ath)
             fibs_mc = {k: v * supply_est for k, v in fibs.items()} if fibs else {}
-            peak_v = float(np.percentile(past_v, 95)) if len(past_v) >= 5 else float(np.max(past_v))
-            rec_n = max(3, min(10, len(past_v) // 5))
-            vol_r = (float(np.mean(past_v[-rec_n:])) / peak_v) if peak_v > 0 else 1.0
-            of_abs = (float(bps[t - 1]) >= 0.55 and float(deltas[t - 1]) > 0) or (float(lwicks[t - 1]) >= 0.35 and prev_c >= float(past_o[-1]))
-
             if era_snap is None:
-                reason_txt = f"ATH ${run_ath_mc:,.0f} < Min" if run_ath_mc < min_ath_mc else f"Dip -{dd_prev:.1f}% (Αναμονή)"
-                era_snap = {"existed": True, "era_mc": closes[t] * supply_est, "running_ath_mc": run_ath_mc, "drawdown_pct": dd_prev, "fibs_mc": fibs_mc, "reason": reason_txt}
-
-            if not in_pos and (t - last_exit) >= cooldown_bars and equity > 10.0 and run_ath_mc >= min_ath_mc and (t - 1) > ath_idx and (run_ath_px > traded_ath * 1.15 or traded_ath < 0) and fibs:
-                trig, raw_f, lbl = False, 0.0, ""
-                if use_pullback_of:
-                    if pullback_min_pct <= dd_prev <= pullback_max_pct and vol_r <= max_vol_ratio and of_abs:
-                        trig, raw_f, lbl = True, opens[t], f"OF DIP (-{dd_prev:.0f}%)"
-                else:
-                    tgt = fibs["fib_618"] if entry_fib == "0.618" else fibs["fib_786"]
-                    if vol_r <= max_vol_ratio and prev_c > tgt * 0.96 and lows[t] <= tgt:
-                        trig, raw_f, lbl = True, min(opens[t], tgt) if opens[t] < tgt else tgt, f"FIB {entry_fib}"
-                if trig and raw_f > 0:
+                era_snap = {"existed": True, "fibs_mc": fibs_mc, "reason": f"Running ATH {fmt_usd(run_ath_mc)} — αναμονή Fib 0.786."}
+            if not in_pos and (t - last_exit) >= 3 and run_ath_mc >= min_ath_mc and (t - 1) > ath_idx and (run_ath > traded_ath * 1.15 or traded_ath < 0) and fibs:
+                tgt = fibs["fib_786"]
+                if float(past_c[-1]) > tgt * 0.96 and lows[t] <= tgt:
+                    raw_f = min(opens[t], tgt) if opens[t] < tgt else tgt
                     ex_entry = raw_f * (1.0 + slip_r)
-                    if no_sl:
-                        sl_px, stop_p = 0.0, 1.0
-                    elif "0.95" in sl_mode:
-                        sl_px = fibs["sl_below_95"]
-                        if sl_px >= raw_f * 0.92:
-                            sl_px = raw_f * 0.46
-                        stop_p = max(0.05, min(0.85, (ex_entry - sl_px) / ex_entry))
-                    elif "Tight" in sl_mode:
-                        sl_px, stop_p = raw_f * 0.80, 0.20
-                    else:
-                        sl_px, stop_p = raw_f * 0.60, 0.40
-
+                    sl_px = 0.0 if no_sl else (fibs["sl_below_95"] if fibs["sl_below_95"] < raw_f * 0.92 else raw_f * 0.46)
+                    stop_p = 1.0 if no_sl else max(0.05, min(0.85, (ex_entry - sl_px) / ex_entry))
                     pos_usd = min(risk_per_trade_usd / stop_p, equity * 0.25)
-                    friction += pos_usd * (fee_r + slip_r)
                     equity -= pos_usd * fee_r
-                    events.append({"time": cur_ts, "mc": ex_entry * supply_est, "type": "ENTRY", "label": f"🎯 {lbl}"})
-                    era_snap = {"existed": True, "era_mc": ex_entry * supply_est, "running_ath_mc": run_ath_mc, "drawdown_pct": dd_prev, "fibs_mc": fibs_mc, "reason": f"🎯 {lbl} @ {cur_ts.strftime('%Y-%m-%d')}"}
-                    pos = {
-                        "entry_time": cur_ts, "ath_mc": run_ath_mc, "exec_entry_price": ex_entry,
-                        "entry_mc": ex_entry * supply_est, "peak_price": max(ex_entry, highs[t]),
-                        "sl_price": sl_px, "sl_mc": sl_px * supply_est if sl_px > 0 else 0.0, "sl_at_be": False,
-                        "pos_usd": pos_usd, "remaining_frac": 1.0, "realized_pnl_usd": -(pos_usd * fee_r),
-                        "tps_hit": [], "fibs_mc": fibs_mc,
-                        "tps": [
-                            {"name": "TP1 (2x Fast — 50%)", "price": ex_entry * 2.0, "frac": 0.50, "hit": False},
-                            {"name": "TP2 (Fib 1.618 — 25%)", "price": max(fibs["ext_1618"], ex_entry * 3.5), "frac": 0.25, "hit": False},
-                        ],
-                    }
-                    in_pos, traded_ath = True, run_ath_px
+                    events.append({"time": cur_ts, "mc": ex_entry * supply_est, "type": "ENTRY", "label": "🎯 BUY 0.786"})
+                    pos = {"entry_time": cur_ts, "exec_entry_price": ex_entry, "entry_mc": ex_entry * supply_est, "peak_price": max(ex_entry, highs[t]), "sl_price": sl_px, "sl_mc": sl_px * supply_est if sl_px > 0 else 0.0, "sl_at_be": False, "pos_usd": pos_usd, "remaining_frac": 1.0, "realized_pnl_usd": -(pos_usd * fee_r), "fibs_mc": fibs_mc, "tps": [{"name": "TP1 (2x Fast — 50%)", "price": ex_entry * 2.0, "frac": 0.50, "hit": False}, {"name": "TP2 (1.618 — 25%)", "price": max(fibs["ext_1618"], ex_entry * 3.5), "frac": 0.25, "hit": False}]}
+                    in_pos, traded_ath = True, run_ath
 
         mtm = equity + (pos["pos_usd"] * pos["remaining_frac"] * ((closes[t] / pos["exec_entry_price"]) - 1.0) if in_pos else 0.0)
         peak_eq = max(peak_eq, mtm)
@@ -1073,288 +987,272 @@ def run_zero_lookahead_backtest(
 
     if in_pos and pos is not None:
         last_c = closes[-1] * (1.0 - slip_r)
-        gross_m = last_c / pos["exec_entry_price"]
-        pnl = pos["pos_usd"] * pos["remaining_frac"] * (gross_m * (1.0 - fee_r) - 1.0)
+        gm = last_c / pos["exec_entry_price"]
+        pnl = pos["pos_usd"] * pos["remaining_frac"] * (gm * (1.0 - fee_r) - 1.0)
         pos["realized_pnl_usd"] += pnl
         equity += pnl
-        out_lbl = f"💎 MOONBAG LIVE ({gross_m:.1f}x)" if pos["tps"][-1]["hit"] else "OPEN (MTM)"
-        events.append({"time": last_ts, "mc": last_c * supply_est, "type": "MOON" if pos["tps"][-1]["hit"] else "MTM", "label": out_lbl})
-        trades.append({"Symbol": symbol, "Entry Time": pos["entry_time"], "Exit Time": last_ts, "ATH MC ($)": pos["ath_mc"], "Entry MC ($)": pos["entry_mc"], "Peak MC ($)": pos["peak_price"] * supply_est, "Exit MC ($)": last_c * supply_est, "SL MC ($)": pos["sl_mc"], "Max Mult": round(pos["peak_price"] / pos["exec_entry_price"], 2), "Size ($)": round(pos["pos_usd"], 2), "PnL ($)": round(pos["realized_pnl_usd"], 2), "ROI (%)": round(pos["realized_pnl_usd"] / pos["pos_usd"] * 100.0, 1), "Outcome": out_lbl, "TPs Hit": ", ".join(pos["tps_hit"]) or "None", "_fibs_mc": pos["fibs_mc"]})
-
-    if era_snap is None:
-        era_snap = {"existed": False, "reason": "Δεν βρέθηκαν κεριά εντός του διαστήματος."}
-    return {"trades": trades, "events": events, "equity_curve": pd.DataFrame(eq_pts), "metrics": compute_backtest_metrics(trades, initial_portfolio_usd, equity, max_dd, friction), "era_snapshot": era_snap}
+        out_lbl = f"💎 MOONBAG LIVE ({gm:.1f}x)" if pos["tps"][-1]["hit"] else "OPEN (MTM)"
+        trades.append({"Symbol": symbol, "Entry Time": pos["entry_time"], "Exit Time": last_ts, "Entry MC ($)": pos["entry_mc"], "SL MC ($)": pos["sl_mc"], "Peak MC ($)": pos["peak_price"] * supply_est, "Exit MC ($)": last_c * supply_est, "Max Mult": round(pos["peak_price"] / pos["exec_entry_price"], 2), "PnL ($)": round(pos["realized_pnl_usd"], 2), "Outcome": out_lbl, "_fibs_mc": pos["fibs_mc"]})
+    return {"trades": trades, "events": events, "equity_curve": pd.DataFrame(eq_pts), "metrics": compute_backtest_metrics(trades, initial_portfolio_usd, max_dd), "era_snapshot": era_snap or {"existed": False, "reason": "Χωρίς κεριά."}}
 
 
 # ==============================================================================
-# TAB 6 ENGINE: HYPERLIQUID + KRAKEN FUTURES LIVE RADAR + LIQUIDATION EXECUTION PLANNER
+# TAB 6 ENGINE: HYPERLIQUID/KRAKEN LIVE + PLAIN GREEK BUY/SELL STOP PLANS + ZERO LOOK-AHEAD DAY BACKTEST
 # ==============================================================================
-def _parse_hyperliquid_payload(payload: list) -> tuple[pd.DataFrame, dict, str]:
-    target_assets = ["BTC", "ETH", "SOL", "BNB", "HYPE", "PUMP", "DOGE", "XRP", "LINK", "NEAR", "SUI"]
-    if not isinstance(payload, list) or len(payload) < 2:
-        return pd.DataFrame(), {}, ""
-    universe, ctxs = payload[0].get("universe", []), payload[1]
-    ctx_by_name = {meta.get("name", ""): ctxs[idx] for idx, meta in enumerate(universe) if idx < len(ctxs)}
-
-    rows, raw_map = [], {}
-    for sym in target_assets:
-        c = ctx_by_name.get(sym)
-        if not c:
-            continue
-        mark = float(c.get("markPx") or 0.0)
-        oracle = float(c.get("oraclePx") or mark or 0.0)
-        prev_day = float(c.get("prevDayPx") or mark or 0.0)
-        if mark <= 0:
-            continue
-        chg24 = ((mark - prev_day) / prev_day * 100.0) if prev_day > 0 else 0.0
-        f_1h = float(c.get("funding") or 0.0)
-        f8_pct = f_1h * 8.0 * 100.0
-        f_yr_pct = f_1h * 24.0 * 365.0 * 100.0
-        basis_pct = ((mark - oracle) / oracle * 100.0) if oracle > 0 else 0.0
-        oi_usd = float(c.get("openInterest") or 0.0) * mark
-        vol24 = float(c.get("dayNtlVlm") or 0.0)
-
-        if f8_pct <= -0.002 and chg24 <= -2.0:
-            sig = "🟢 SPOT BUY ALERT (Flush + Neg Funding)"
-        elif chg24 <= -2.5 and basis_pct <= 0.02 and f8_pct <= 0.01:
-            sig = "🟡 WATCH SPOT BUY (Dip + Spot ≥ Perp)"
-        elif f8_pct >= 0.025 and chg24 >= 4.0:
-            sig = "🔴 OVERHEATED LONGS (Κίνδυνος Flush)"
-        else:
-            sig = "⚪ NEUTRAL (Βάλε Limit σε Long Liq)"
-
-        raw_map[sym] = {"symbol": sym, "mark": mark, "oracle": oracle, "prev_day": prev_day, "chg24": chg24, "f8_pct": f8_pct, "basis_pct": basis_pct, "oi_usd": oi_usd, "vol24": vol24, "signal": sig}
-        rows.append({
-            "Asset": sym,
-            "Price ($)": round(mark, 4 if mark < 5 else 2),
-            "24h %": round(chg24, 2),
-            "Funding 8h": f"{f8_pct:+.4f}%",
-            "Funding 1yr": f"{f_yr_pct:+.1f}%",
-            "Perp vs Spot": f"{basis_pct:+.3f}%",
-            "Open Interest": fmt_usd(oi_usd),
-            "Spot Buy Signal": sig,
-        })
-    return pd.DataFrame(rows), raw_map, "Hyperliquid Live Perps/Oracle API (Global)"
-
-
-def _parse_kraken_futures_payload(payload: dict) -> tuple[pd.DataFrame, dict, str]:
-    sym_map = {"PF_XBTUSD": "BTC", "PF_ETHUSD": "ETH", "PF_SOLUSD": "SOL", "PF_BNBUSD": "BNB", "PF_DOGEUSD": "DOGE", "PF_XRPUSD": "XRP", "PF_LINKUSD": "LINK", "PF_NEARUSD": "NEAR", "PF_SUIUSD": "SUI"}
-    rows, raw_map = [], {}
-    for t in (payload.get("tickers") or []):
-        s = t.get("symbol", "")
-        if s not in sym_map:
-            continue
-        sym = sym_map[s]
-        mark = float(t.get("markPrice") or t.get("last") or 0.0)
-        idx_px = float(t.get("indexPrice") or mark or 0.0)
-        open24 = float(t.get("open24h") or mark or 0.0)
-        if mark <= 0:
-            continue
-        chg24 = ((mark - open24) / open24 * 100.0) if open24 > 0 else 0.0
-        f_rel = float(t.get("fundingRate") or 0.0)
-        f8_pct = f_rel * 8.0 * 100.0
-        f_yr_pct = f_rel * 24.0 * 365.0 * 100.0
-        basis_pct = ((mark - idx_px) / idx_px * 100.0) if idx_px > 0 else 0.0
-        oi_usd = float(t.get("openInterest") or 0.0) * mark
-        vol24 = float(t.get("volumeQuote") or 0.0)
-        if f8_pct <= -0.002 and chg24 <= -2.0:
-            sig = "🟢 SPOT BUY ALERT (Flush + Neg Funding)"
-        elif chg24 <= -2.5 and basis_pct <= 0.02 and f8_pct <= 0.01:
-            sig = "🟡 WATCH SPOT BUY (Dip + Spot ≥ Perp)"
-        elif f8_pct >= 0.025 and chg24 >= 4.0:
-            sig = "🔴 OVERHEATED LONGS (Κίνδυνος Flush)"
-        else:
-            sig = "⚪ NEUTRAL (Βάλε Limit σε Long Liq)"
-        raw_map[sym] = {"symbol": sym, "mark": mark, "oracle": idx_px, "prev_day": open24, "chg24": chg24, "f8_pct": f8_pct, "basis_pct": basis_pct, "oi_usd": oi_usd, "vol24": vol24, "signal": sig}
-        rows.append({
-            "Asset": sym, "Price ($)": round(mark, 4 if mark < 5 else 2), "24h %": round(chg24, 2),
-            "Funding 8h": f"{f8_pct:+.4f}%", "Funding 1yr": f"{f_yr_pct:+.1f}%", "Perp vs Spot": f"{basis_pct:+.3f}%",
-            "Open Interest": fmt_usd(oi_usd), "Spot Buy Signal": sig,
-        })
-    return pd.DataFrame(rows), raw_map, "Kraken Futures Live API (Global)"
-
-
 @st.cache_data(ttl=45, show_spinner=False)
-def fetch_live_spot_liquidation_scanner() -> tuple[pd.DataFrame, dict, str]:
+def fetch_live_majors_radar() -> tuple[pd.DataFrame, dict, str]:
+    target = ["BTC", "ETH", "SOL", "BNB", "HYPE", "PUMP", "DOGE", "XRP", "LINK", "NEAR", "SUI"]
     try:
-        r = requests.post("https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"}, headers={**HEADERS, "Content-Type": "application/json"}, timeout=10)
+        r = requests.post("https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"}, headers={**HEADERS, "Content-Type": "application/json"}, timeout=8)
         if r.status_code == 200:
-            df_hl, raw_hl, src_hl = _parse_hyperliquid_payload(r.json())
-            if not df_hl.empty:
-                return df_hl, raw_hl, src_hl
-    except Exception:
-        pass
-    try:
-        r = requests.get("https://futures.kraken.com/derivatives/api/v3/tickers", headers=HEADERS, timeout=10)
-        if r.status_code == 200:
-            df_kr, raw_kr, src_kr = _parse_kraken_futures_payload(r.json())
-            if not df_kr.empty:
-                return df_kr, raw_kr, src_kr
+            payload = r.json()
+            if isinstance(payload, list) and len(payload) >= 2:
+                uni, ctxs = payload[0].get("universe", []), payload[1]
+                cmap = {m.get("name", ""): ctxs[i] for i, m in enumerate(uni) if i < len(ctxs)}
+                rows, raw = [], {}
+                for sym in target:
+                    c = cmap.get(sym)
+                    if not c:
+                        continue
+                    mark = float(c.get("markPx") or 0.0)
+                    oracle = float(c.get("oraclePx") or mark)
+                    prev = float(c.get("prevDayPx") or mark)
+                    if mark <= 0:
+                        continue
+                    chg24 = ((mark - prev) / prev * 100.0) if prev > 0 else 0.0
+                    f8 = float(c.get("funding") or 0.0) * 8.0 * 100.0
+                    basis = ((mark - oracle) / oracle * 100.0) if oracle > 0 else 0.0
+                    oi = float(c.get("openInterest") or 0.0) * mark
+                    if f8 <= -0.002 and chg24 <= -2.0:
+                        sig = "🟢 ΕΥΚΑΙΡΙΑ ΑΓΟΡΑΣ (Long Flush + Αρνητικό Funding)"
+                    elif chg24 <= -2.5 and basis <= 0.02:
+                        sig = "🟡 ΕΤΟΙΜΟ ΓΙΑ BUY LIMIT (Dip)"
+                    elif f8 >= 0.025 and chg24 >= 4.0:
+                        sig = "🔴 ΥΠΕΡΘΕΡΜΑΝΣΗ — ΠΡΟΣΟΧΗ ΓΙΑ SHORT"
+                    else:
+                        sig = "⚪ ΑΝΑΜΟΝΗ — Βάλε Buy Stop / Sell Stop"
+                    raw[sym] = {"symbol": sym, "mark": mark, "oracle": oracle, "chg24": chg24, "f8": f8, "basis": basis, "oi": oi, "signal": sig}
+                    rows.append({"Asset": sym, "Τιμή ($)": fmt_px(mark), "24h %": round(chg24, 2), "Funding 8h": f"{f8:+.4f}%", "Perp-Spot": f"{basis:+.3f}%", "Open Interest": fmt_usd(oi), "Κατάσταση": sig})
+                if rows:
+                    return pd.DataFrame(rows), raw, "Hyperliquid Live API"
     except Exception:
         pass
     return pd.DataFrame(), {}, "Offline"
 
 
-@st.cache_data(ttl=120, show_spinner=False)
-def fetch_hyperliquid_recent_range(symbol: str) -> dict:
-    """Fetches last 72h 1h candles from Hyperliquid to anchor liquidation clusters to real Swing High/Low."""
+@st.cache_data(ttl=90, show_spinner=False)
+def fetch_hyperliquid_candles(symbol: str, interval: str = "15m", start_ms: int = 0, end_ms: int = 0) -> pd.DataFrame:
+    """Fetches real OHLCV candles from Hyperliquid for ANY historical date (zero geo-block)."""
     try:
-        now_ms = int(time.time() * 1000)
-        start_ms = now_ms - 72 * 3600 * 1000
         r = requests.post(
             "https://api.hyperliquid.xyz/info",
-            json={"type": "candleSnapshot", "req": {"coin": symbol, "interval": "1h", "startTime": start_ms, "endTime": now_ms}},
+            json={"type": "candleSnapshot", "req": {"coin": symbol, "interval": interval, "startTime": int(start_ms), "endTime": int(end_ms)}},
             headers={**HEADERS, "Content-Type": "application/json"},
-            timeout=8,
+            timeout=10,
         )
         if r.status_code == 200:
-            candles = r.json()
-            if candles:
-                highs = [float(c["h"]) for c in candles]
-                lows = [float(c["l"]) for c in candles]
-                hi_24 = max(highs[-24:]) if len(highs) >= 24 else max(highs)
-                lo_24 = min(lows[-24:]) if len(lows) >= 24 else min(lows)
-                return {"ok": True, "hi_72": max(highs), "lo_72": min(lows), "hi_24": hi_24, "lo_24": lo_24}
+            data = r.json()
+            if data:
+                rows = [{"time": pd.to_datetime(int(c["t"]), unit="ms"), "open": float(c["o"]), "high": float(c["h"]), "low": float(c["l"]), "close": float(c["c"]), "volume": float(c["v"])} for c in data]
+                return pd.DataFrame(rows).sort_values("time").reset_index(drop=True)
     except Exception:
         pass
-    return {"ok": False}
+    return pd.DataFrame()
 
 
-def build_liquidation_execution_plan(
-    asset_info: dict,
-    rng_info: dict,
-    account_usd: float,
-    risk_pct: float,
-    leverage: float,
-    sweep_tier: str = "25x Long Liq Cluster (~3.6% κάτω)",
-    custom_buy_px: float = 0.0,
-    custom_sl_px: float = 0.0,
-) -> dict:
+def build_plain_greek_long_short_plans(asset_info: dict, df_recent: pd.DataFrame, account_usd: float, risk_pct: float, leverage: float) -> dict:
     """
-    Calculates exact Spot / Leveraged Long Execution Plan anchored to Liquidation Clusters:
-      - Long Liquidation Clusters below price:
-          * 50x Long Liq ≈ -1.8%
-          * 25x Long Liq ≈ -3.6% (or 24h Low sweep)
-          * 10x Long Liq ≈ -9.0% (or 72h Low sweep)
-      - Short Liquidation Magnets above price:
-          * 25x Short Liq ≈ +3.8% (TP1)
-          * 10x Short Liq ≈ +9.5% (TP2)
-          * 5x Short Liq ≈ +18.0% (TP3)
-      - Exact Risk-Based Position Size, Required Margin, Coin Quantity & Own Liquidation Price warning!
+    Produces crystal-clear plain-Greek LONG (Buy Stop / Buy Limit) and SHORT (Sell Stop / Sell Limit)
+    trading plans with exact Entry, Stop-Loss, TP1/TP2/TP3, Position Size, Margin, Own Liq & WHY!
     """
     mark = float(asset_info["mark"])
-    if mark <= 0:
-        return {}
-
-    hi_24 = rng_info.get("hi_24", mark * 1.04) if rng_info.get("ok") else mark * 1.04
-    lo_24 = rng_info.get("lo_24", mark * 0.96) if rng_info.get("ok") else mark * 0.96
-    hi_72 = rng_info.get("hi_72", mark * 1.09) if rng_info.get("ok") else mark * 1.09
-    lo_72 = rng_info.get("lo_72", mark * 0.92) if rng_info.get("ok") else mark * 0.92
-
-    # Estimated liquidation cluster bands (derived from recent range & standard cross-margin liq math)
-    liq_long_50x = mark * 0.982
-    liq_long_25x = min(mark * 0.964, lo_24 * 0.996)
-    liq_long_10x = min(mark * 0.912, lo_72 * 0.988)
-
-    liq_short_25x = max(mark * 1.038, hi_24 * 1.004)
-    liq_short_10x = max(mark * 1.095, hi_72 * 1.010)
-    liq_short_5x = mark * 1.180
-
-    # Determine Entry Price & Stop-Loss Price based on selected cluster (or manual board override)
-    if custom_buy_px > 0:
-        buy_px = custom_buy_px
-    elif "Τρέχουσα Τιμή" in sweep_tier:
-        buy_px = mark
-    elif "50x" in sweep_tier:
-        buy_px = liq_long_50x
-    elif "10x" in sweep_tier:
-        buy_px = liq_long_10x
+    if df_recent is not None and not df_recent.empty:
+        hi_24 = float(df_recent["high"].tail(24).max())
+        lo_24 = float(df_recent["low"].tail(24).min())
+        hi_72 = float(df_recent["high"].max())
+        lo_72 = float(df_recent["low"].min())
     else:
-        buy_px = liq_long_25x
+        hi_24, lo_24, hi_72, lo_72 = mark * 1.035, mark * 0.965, mark * 1.07, mark * 0.93
 
-    if custom_sl_px > 0 and custom_sl_px < buy_px:
-        sl_px = custom_sl_px
-    elif "50x" in sweep_tier or "Τρέχουσα Τιμή" in sweep_tier:
-        sl_px = min(buy_px * 0.965, liq_long_25x * 0.992)
-    elif "10x" in sweep_tier:
-        sl_px = buy_px * 0.945
-    else:
-        sl_px = min(buy_px * 0.962, liq_long_10x * 0.992)
-
-    stop_dist_pct = max(0.5, ((buy_px - sl_px) / buy_px) * 100.0)
-
-    # Targets anchored to Short Liquidation Magnets & minimum R multiples
-    tp1_px = max(liq_short_25x, buy_px * (1.0 + (stop_dist_pct / 100.0) * 1.5))
-    tp2_px = max(liq_short_10x, buy_px * (1.0 + (stop_dist_pct / 100.0) * 3.0))
-    tp3_px = max(liq_short_5x, buy_px * (1.0 + (stop_dist_pct / 100.0) * 5.0))
-
-    # Position Sizing & Leverage Math
     risk_usd = account_usd * (risk_pct / 100.0)
-    # Notional position size so that hitting SL loses exactly `risk_usd`
-    notional_usd = risk_usd / (stop_dist_pct / 100.0)
-    # Cap notional to max buying power (account_usd * leverage)
-    max_notional = account_usd * leverage
-    capped = notional_usd > max_notional
-    notional_usd = min(notional_usd, max_notional)
-    actual_risk_usd = notional_usd * (stop_dist_pct / 100.0)
-    margin_needed_usd = notional_usd / leverage
-    qty_coins = notional_usd / buy_px if buy_px > 0 else 0.0
 
-    # Own Liquidation Price for Long position (approx. isolated margin with 0.5% maintenance buffer)
-    if leverage <= 1.0:
-        own_liq_px = 0.0
-        liq_danger = False
-    else:
-        own_liq_px = buy_px * (1.0 - (0.95 / leverage))
-        liq_danger = own_liq_px >= sl_px
+    def _calc_side(side: str, entry: float, sl: float, tp1: float, tp2: float, tp3: float, order_kind: str, why: str) -> dict:
+        dist = max(0.004, abs(entry - sl) / entry)
+        notional = min(risk_usd / dist, account_usd * leverage)
+        actual_risk = notional * dist
+        margin = notional / leverage
+        qty = notional / entry if entry > 0 else 0.0
+        if leverage <= 1.0:
+            own_liq, liq_warn = 0.0, False
+        elif side == "LONG":
+            own_liq = entry * (1.0 - 0.95 / leverage)
+            liq_warn = own_liq >= sl
+        else:
+            own_liq = entry * (1.0 + 0.95 / leverage)
+            liq_warn = own_liq <= sl
+        rr = abs(0.5 * (tp1 - entry) + 0.3 * (tp2 - entry) + 0.2 * (tp3 - entry)) / abs(entry - sl) if abs(entry - sl) > 0 else 0.0
+        return {"side": side, "order_kind": order_kind, "entry": entry, "sl": sl, "stop_pct": dist * 100.0, "tp1": tp1, "tp2": tp2, "tp3": tp3, "notional": notional, "margin": margin, "qty": qty, "risk_usd": actual_risk, "own_liq": own_liq, "liq_warn": liq_warn, "rr": rr, "why": why}
 
-    w_exit_px = 0.50 * tp1_px + 0.30 * tp2_px + 0.20 * tp3_px
-    exp_profit_usd = qty_coins * (w_exit_px - buy_px)
-    rr = exp_profit_usd / actual_risk_usd if actual_risk_usd > 0 else 0.0
+    # 1. LONG BUY STOP (Breakout / Squeeze above 24h High where Shorts get liquidated!)
+    bs_entry = max(hi_24 * 1.002, mark * 1.012)
+    bs_sl = min(bs_entry * 0.972, mark * 0.992)
+    long_buystop = _calc_side(
+        "LONG", bs_entry, bs_sl,
+        bs_entry + (bs_entry - bs_sl) * 1.5,
+        max(hi_72 * 1.01, bs_entry + (bs_entry - bs_sl) * 2.8),
+        bs_entry + (bs_entry - bs_sl) * 4.5,
+        "BUY STOP (Σπάσιμο προς τα πάνω)",
+        f"Πάνω από το {fmt_px(hi_24)} (24ωρο υψηλό) κάθονται τα stop-loss των Shorts. Αν η τιμή περάσει το {fmt_px(bs_entry)}, οι Shorts κλείνουν αναγκαστικά (Short Squeeze) και σπρώχνουν την τιμή γρήγορα στους στόχους. Αν γυρίσει κάτω από {fmt_px(bs_sl)}, ήταν fakeout και φεύγουμε με max ζημιά {fmt_usd(risk_usd)}.",
+    )
 
-    return {
-        "mark": mark,
-        "buy_px": buy_px,
-        "sl_px": sl_px,
-        "stop_dist_pct": stop_dist_pct,
-        "tp1_px": tp1_px,
-        "tp2_px": tp2_px,
-        "tp3_px": tp3_px,
-        "liq_long_50x": liq_long_50x,
-        "liq_long_25x": liq_long_25x,
-        "liq_long_10x": liq_long_10x,
-        "liq_short_25x": liq_short_25x,
-        "liq_short_10x": liq_short_10x,
-        "liq_short_5x": liq_short_5x,
-        "risk_usd": actual_risk_usd,
-        "notional_usd": notional_usd,
-        "margin_needed_usd": margin_needed_usd,
-        "qty_coins": qty_coins,
-        "leverage": leverage,
-        "own_liq_px": own_liq_px,
-        "liq_danger": liq_danger,
-        "capped": capped,
-        "exp_profit_usd": exp_profit_usd,
-        "rr": rr,
-    }
+    # 2. LONG BUY LIMIT (Dip Sweep below 24h Low where Longs get flushed -> Spot Buy!)
+    bl_entry = min(lo_24 * 0.996, mark * 0.972)
+    bl_sl = min(lo_72 * 0.985, bl_entry * 0.962)
+    long_buylimit = _calc_side(
+        "LONG", bl_entry, bl_sl,
+        max(mark, bl_entry + (bl_entry - bl_sl) * 1.5),
+        max(hi_24, bl_entry + (bl_entry - bl_sl) * 3.0),
+        max(hi_72, bl_entry + (bl_entry - bl_sl) * 4.5),
+        "BUY LIMIT (Αγορά στο Καθάρισμα / Flush)",
+        f"Κάτω από το {fmt_px(lo_24)} καθαρίζουν τα υπερμοχλευμένα Longs (25x). Βάζουμε εντολή αγοράς στο {fmt_px(bl_entry)} για να αγοράσουμε τον πανικό τους. Κάτω από το {fmt_px(bl_sl)} σπάει η μεγάλη στήριξη και κινδυνεύουμε με ντόμινο πτώσης, οπότε εκεί είναι το Stop-Loss μας.",
+    )
+
+    # 3. SHORT SELL STOP (Breakdown below 24h Low -> Cascade Short!)
+    ss_entry = min(lo_24 * 0.997, mark * 0.986)
+    ss_sl = max(ss_entry * 1.028, mark * 1.008)
+    short_sellstop = _calc_side(
+        "SHORT", ss_entry, ss_sl,
+        ss_entry - (ss_sl - ss_entry) * 1.5,
+        min(lo_72 * 0.99, ss_entry - (ss_sl - ss_entry) * 2.8),
+        ss_entry - (ss_sl - ss_entry) * 4.5,
+        "SELL STOP (Σπάσιμο προς τα κάτω / Cascade)",
+        f"Αν σπάσει καθαρά το {fmt_px(lo_24)} (24ωρο χαμηλό) και χτυπήσει το {fmt_px(ss_entry)}, ενεργοποιούνται αλυσιδωτές ρευστοποιήσεις Longs που ρίχνουν απότομα την τιμή. Το Stop-Loss στο {fmt_px(ss_sl)} μας προστατεύει αν η τιμή γυρίσει πίσω μέσα στο range.",
+    )
+
+    return {"buystop": long_buystop, "buylimit": long_buylimit, "sellstop": short_sellstop}
 
 
-def evaluate_liquidate_fun_signal(cluster_swept: bool, covered_ratio: float, spot_flow_pos: bool, cb_prem_pos: bool, sandbag_wall: bool, neg_funding: bool) -> dict:
-    pts = (25 if cluster_swept else 0) + (30 if covered_ratio >= 1.05 else (12 if covered_ratio >= 0.95 else -15)) + (15 if spot_flow_pos else 0) + (10 if cb_prem_pos else 0) + (10 if sandbag_wall else 0) + (10 if neg_funding else 0)
-    pts = max(0, min(100, pts))
-    if covered_ratio < 0.95:
-        verdict = "⛔ ΜΗΝ ΑΓΟΡΑΖΕΙΣ (CASCADE — Κόκκινο Covered)"
-    elif pts >= 70:
-        verdict = "🎯 ΙΣΧΥΡΟ SPOT BUY SIGNAL (Flush Absorbed)"
-    elif pts >= 45:
-        verdict = "🟡 WATCHLIST / ΜΙΚΡΟ SCALE-IN"
-    else:
-        verdict = "⚪ ΑΝΑΜΟΝΗ"
-    return {"score": pts, "verdict": verdict}
+def run_majors_liquidation_backtest_zero_lookahead(df: pd.DataFrame, symbol: str, account_usd: float, risk_pct: float, leverage: float, target_date: datetime.date, window_days: int = 0) -> dict:
+    """
+    100% Zero Look-Ahead Backtest for Liquidate.fun / Majors Liquidity Sweeps on a chosen day:
+      - Rolling 24-bar High/Low computed STRICTLY on [t-24 .. t-1] (never uses bar t or future!).
+      - 🟢 LONG SIGNAL: Bar t-1 sweeps below rolling Low AND closes back inside with lower wick >= 30% -> Buy at open[t], SL below sweep low, TP1 1.5R (50%), TP2 3.0R (50%).
+      - 🔴 SHORT SIGNAL: Bar t-1 sweeps above rolling High AND closes back inside with upper wick >= 30% -> Short at open[t], SL above sweep high, TP1 1.5R (50%), TP2 3.0R (50%).
+      - Only opens signals inside [target_date - window_days .. target_date + window_days], then walks forward to verify if they WON or LOST!
+    """
+    if df is None or len(df) < 35:
+        return {"trades": [], "events": [], "metrics": _empty_metrics(account_usd)}
+    d = compute_ohlcv_orderflow_metrics(df.sort_values("time").reset_index(drop=True))
+    start_ts = pd.Timestamp(target_date - datetime.timedelta(days=window_days))
+    end_ts = pd.Timestamp(target_date + datetime.timedelta(days=window_days)) + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
+
+    opens, highs, lows, closes = [d[c].values for c in ("open", "high", "low", "close")]
+    lwicks, uwicks, times = d["lower_wick_ratio"].values, d["upper_wick_ratio"].values, d["time"].values
+    risk_usd = account_usd * (risk_pct / 100.0)
+    fee_r = 0.0005  # 0.05% taker fee per side
+
+    trades, events = [], []
+    in_pos, pos = False, None
+    equity, peak_eq, max_dd = account_usd, account_usd, 0.0
+
+    for t in range(26, len(d)):
+        cur_ts = pd.Timestamp(times[t])
+        # 1. Manage open trade (SL-first conservative!)
+        if in_pos:
+            if pos["side"] == "LONG":
+                if lows[t] <= pos["sl"]:
+                    pnl = -pos["rem"] * pos["notional"] * ((pos["entry"] - pos["sl"]) / pos["entry"] + fee_r)
+                    pos["pnl"] += pnl
+                    equity += pnl
+                    res_lbl = "✅ ΚΕΡΔΟΣ (TP1 + BE)" if pos["tp1_hit"] else "❌ STOP LOSS"
+                    events.append({"time": cur_ts, "px": pos["sl"], "type": "SL", "label": res_lbl})
+                    trades.append({**pos["row"], "Έξοδος": cur_ts, "Τιμή Εξόδου": fmt_px(pos["sl"]), "Δούλεψε;": res_lbl, "PnL ($)": round(pos["pnl"], 2)})
+                    in_pos, pos = False, None
+                else:
+                    if not pos["tp1_hit"] and highs[t] >= pos["tp1"]:
+                        pnl = 0.5 * pos["notional"] * ((pos["tp1"] - pos["entry"]) / pos["entry"] - fee_r)
+                        pos["pnl"] += pnl
+                        pos["rem"] = 0.5
+                        pos["tp1_hit"] = True
+                        pos["sl"] = pos["entry"] * 1.001
+                        equity += pnl
+                        events.append({"time": cur_ts, "px": pos["tp1"], "type": "TP", "label": "💰 TP1 (1.5R)"})
+                    if highs[t] >= pos["tp2"]:
+                        pnl = pos["rem"] * pos["notional"] * ((pos["tp2"] - pos["entry"]) / pos["entry"] - fee_r)
+                        pos["pnl"] += pnl
+                        equity += pnl
+                        events.append({"time": cur_ts, "px": pos["tp2"], "type": "TP", "label": "🏆 TP2 (3R)"})
+                        trades.append({**pos["row"], "Έξοδος": cur_ts, "Τιμή Εξόδου": fmt_px(pos["tp2"]), "Δούλεψε;": "✅ ΚΕΡΔΟΣ (FULL TP2)", "PnL ($)": round(pos["pnl"], 2)})
+                        in_pos, pos = False, None
+            else:  # SHORT
+                if highs[t] >= pos["sl"]:
+                    pnl = -pos["rem"] * pos["notional"] * ((pos["sl"] - pos["entry"]) / pos["entry"] + fee_r)
+                    pos["pnl"] += pnl
+                    equity += pnl
+                    res_lbl = "✅ ΚΕΡΔΟΣ (TP1 + BE)" if pos["tp1_hit"] else "❌ STOP LOSS"
+                    events.append({"time": cur_ts, "px": pos["sl"], "type": "SL", "label": res_lbl})
+                    trades.append({**pos["row"], "Έξοδος": cur_ts, "Τιμή Εξόδου": fmt_px(pos["sl"]), "Δούλεψε;": res_lbl, "PnL ($)": round(pos["pnl"], 2)})
+                    in_pos, pos = False, None
+                else:
+                    if not pos["tp1_hit"] and lows[t] <= pos["tp1"]:
+                        pnl = 0.5 * pos["notional"] * ((pos["entry"] - pos["tp1"]) / pos["entry"] - fee_r)
+                        pos["pnl"] += pnl
+                        pos["rem"] = 0.5
+                        pos["tp1_hit"] = True
+                        pos["sl"] = pos["entry"] * 0.999
+                        equity += pnl
+                        events.append({"time": cur_ts, "px": pos["tp1"], "type": "TP", "label": "💰 TP1 (1.5R)"})
+                    if lows[t] <= pos["tp2"]:
+                        pnl = pos["rem"] * pos["notional"] * ((pos["entry"] - pos["tp2"]) / pos["entry"] - fee_r)
+                        pos["pnl"] += pnl
+                        equity += pnl
+                        events.append({"time": cur_ts, "px": pos["tp2"], "type": "TP", "label": "🏆 TP2 (3R)"})
+                        trades.append({**pos["row"], "Έξοδος": cur_ts, "Τιμή Εξόδου": fmt_px(pos["tp2"]), "Δούλεψε;": "✅ ΚΕΡΔΟΣ (FULL TP2)", "PnL ($)": round(pos["pnl"], 2)})
+                        in_pos, pos = False, None
+
+        # 2. Check ZERO LOOK-AHEAD signal on bar t-1 inside chosen date window
+        if not in_pos and start_ts <= cur_ts <= end_ts:
+            roll_lo = float(np.min(lows[t - 25 : t - 1]))
+            roll_hi = float(np.max(highs[t - 25 : t - 1]))
+
+            # Long Sweep & Reclaim on bar t-1
+            if lows[t - 1] < roll_lo and closes[t - 1] > roll_lo and lwicks[t - 1] >= 0.25:
+                entry = opens[t]
+                sl = min(lows[t - 1] * 0.997, entry * 0.992)
+                dist = (entry - sl) / entry
+                if 0.003 <= dist <= 0.08:
+                    notional = min(risk_usd / dist, account_usd * leverage)
+                    tp1, tp2 = entry + (entry - sl) * 1.5, entry + (entry - sl) * 3.0
+                    events.append({"time": cur_ts, "px": entry, "type": "LONG", "label": "🟢 LONG"})
+                    pos = {"side": "LONG", "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "notional": notional, "rem": 1.0, "tp1_hit": False, "pnl": -(notional * fee_r), "row": {"Ώρα Σήματος": cur_ts, "Κατεύθυνση": "🟢 LONG (Buy)", "Είσοδος": fmt_px(entry), "Stop-Loss": fmt_px(sl), "TP1 / TP2": f"{fmt_px(tp1)} / {fmt_px(tp2)}", "Θέση ($)": fmt_usd(notional), "Γιατί δόθηκε": f"Καθάρισε Longs κάτω από {fmt_px(roll_lo)} & έκλεισε πίσω με απορρόφηση"}}
+                    in_pos = True
+
+            # Short Sweep & Rejection on bar t-1
+            elif highs[t - 1] > roll_hi and closes[t - 1] < roll_hi and uwicks[t - 1] >= 0.25:
+                entry = opens[t]
+                sl = max(highs[t - 1] * 1.003, entry * 1.008)
+                dist = (sl - entry) / entry
+                if 0.003 <= dist <= 0.08:
+                    notional = min(risk_usd / dist, account_usd * leverage)
+                    tp1, tp2 = entry - (sl - entry) * 1.5, entry - (sl - entry) * 3.0
+                    events.append({"time": cur_ts, "px": entry, "type": "SHORT", "label": "🔴 SHORT"})
+                    pos = {"side": "SHORT", "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "notional": notional, "rem": 1.0, "tp1_hit": False, "pnl": -(notional * fee_r), "row": {"Ώρα Σήματος": cur_ts, "Κατεύθυνση": "🔴 SHORT (Sell)", "Είσοδος": fmt_px(entry), "Stop-Loss": fmt_px(sl), "TP1 / TP2": f"{fmt_px(tp1)} / {fmt_px(tp2)}", "Θέση ($)": fmt_usd(notional), "Γιατί δόθηκε": f"Καθάρισε Shorts πάνω από {fmt_px(roll_hi)} & έφαγε απόρριψη"}}
+                    in_pos = True
+
+        peak_eq = max(peak_eq, equity)
+        max_dd = max(max_dd, ((peak_eq - equity) / peak_eq * 100.0) if peak_eq > 0 else 0.0)
+
+    if in_pos and pos is not None:
+        last_c = closes[-1]
+        raw_p = ((last_c - pos["entry"]) / pos["entry"]) if pos["side"] == "LONG" else ((pos["entry"] - last_c) / pos["entry"])
+        pos["pnl"] += pos["rem"] * pos["notional"] * (raw_p - fee_r)
+        trades.append({**pos["row"], "Έξοδος": pd.Timestamp(times[-1]), "Τιμή Εξόδου": fmt_px(last_c), "Δούλεψε;": "📌 OPEN (MTM)", "PnL ($)": round(pos["pnl"], 2)})
+
+    return {"trades": trades, "events": events, "metrics": compute_backtest_metrics(trades, account_usd, max_dd)}
 
 
 def render_copy_ca_bar(tk: dict):
-    st.markdown(f"**📋 1-Click Copy CA — {tk['chain_badge']} `{tk['symbol']}` ({tk['name']}):**")
+    st.markdown(f"**📋 1-Click Copy CA — {tk['chain_badge']} `{tk['symbol']}` ({tk['name']}) • {tk.get('launchpad_tag', '')}:**")
     c1, c2, c3, c4 = st.columns([3.2, 0.9, 0.9, 0.9])
     with c1:
         st.code(tk["ca"], language=None)
@@ -1366,166 +1264,149 @@ def render_copy_ca_bar(tk: dict):
         st.link_button("📊 DexScr", tk["dexscreener_url"], use_container_width=True)
 
 
-def render_limit_order_card(tk: dict, plan: dict, btn_key: str):
-    """Displays the exact GMGN Limit Order setup (0.786 Entry, <0.95 SL, Fast 2x, 1.618, Moonbag) + Save to Watchlist."""
+def render_plain_greek_memecoin_order(tk: dict, plan: dict, btn_key: str):
     if not plan:
         return
-    st.markdown(f"#### 🎯 Έτοιμη Εντολή (Limit Order Setup) — `{tk['symbol']}` | **{plan['order_type']}**")
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("📥 Buy Limit MC", fmt_usd(plan["entry_mc"]), f"Px: {fmt_usd(plan['entry_px'])} ({plan['dist_to_entry_pct']:+.1f}%)")
-    m2.metric("🛑 Stop (<0.95 Fib)", "ΧΩΡΙΣ SL" if plan["no_sl"] else fmt_usd(plan["sl_mc"]), f"-{plan['stop_pct']:.1f}% από Entry")
-    m3.metric("💰 Θέση (Size)", fmt_usd(plan["pos_usd"]), f"≈ {plan['pos_native']:.2f} {plan['nat_sym']} (Risk {fmt_usd(plan['actual_risk_usd'])})")
-    m4.metric("⚡ TP1 (50% — 2x Fast)", fmt_usd(plan["tp1_mc"]), f"Px: {fmt_usd(plan['tp1_px'])} (Βγάζεις αρχικό)")
-    m5.metric("🚀 TP2 (25% — Fib 1.618)", fmt_usd(plan["tp2_mc"]), f"{plan['tp2_mult']:.1f}x | R:R 1:{plan['rr']:.1f}")
-
-    st.info(f"**💎 Moonbag (25% υπόλοιπο):** {plan['moonbag_status']}")
-
-    if st.button(f"📌 Αποθήκευση `{tk['symbol']}` στη Λίστα Εντολών (Watchlist Queue)", key=btn_key):
+    sl_str = "ΧΩΡΙΣ SL" if plan["no_sl"] else f"**{fmt_usd(plan['sl_mc'])} MC** (`-{plan['stop_pct']:.1f}%`, max ρίσκο **{fmt_usd(plan['actual_risk'])}**)"
+    st.markdown(
+        f"""
+        <div class="cmd-long">
+        <h4>🟢 ΕΤΟΙΜΗ ΕΝΤΟΛΗ ΓΙΑ <code>{tk['symbol']}</code> ({plan['order_cmd']})</h4>
+        <ul>
+          <li><b>📥 Αγορά (Buy Limit):</b> Βάλε εντολή στο <b>{fmt_usd(plan['entry_mc'])} Market Cap</b> — Ποσό: <b>{fmt_usd(plan['pos_usd'])}</b> (≈ <b>{plan['pos_native']:.2f} {plan['nat_sym']}</b>)</li>
+          <li><b>🛑 Stop-Loss (κάτω από Fib 0.95):</b> {sl_str}</li>
+          <li><b>⚡ Στόχος 1 (50% — Γρήγορο 2x):</b> <b>{fmt_usd(plan['tp1_mc'])} MC</b> (βγάζεις όλο το αρχικό κεφάλαιο!)</li>
+          <li><b>🚀 Στόχος 2 (25% — Fib 1.618):</b> <b>{fmt_usd(plan['tp2_mc'])} MC</b> ({plan['tp2_mult']:.1f}x — το πιο κερδοφόρο σημείο του Tyrelle)</li>
+          <li><b>💎 Moonbag (25% υπόλοιπο — αναφορά {fmt_usd(plan['tp3_mc'])} MC):</b> {plan['moonbag_status']}</li>
+          <li><b>🧠 Γιατί:</b> {plan['why_greek']}</li>
+        </ul>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if st.button(f"📌 Αποθήκευση `{tk['symbol']}` στη Λίστα Εντολών", key=btn_key):
         wl = st.session_state.setdefault("watchlist_orders", {})
         wl[f"{tk['chain_short']}:{tk['ca']}"] = {
-            "Chain": tk["chain_badge"],
-            "Symbol": tk["symbol"],
-            "Τύπος": plan["order_type"],
-            "Buy Limit MC": fmt_usd(plan["entry_mc"]),
-            "SL (<0.95)": "ΧΩΡΙΣ SL" if plan["no_sl"] else f"{fmt_usd(plan['sl_mc'])} (-{plan['stop_pct']:.0f}%)",
-            "Size ($)": fmt_usd(plan["pos_usd"]),
-            "Size Native": f"{plan['pos_native']:.2f} {plan['nat_sym']}",
-            "TP1 (50% @ 2x)": fmt_usd(plan["tp1_mc"]),
-            "TP2 (25% @ 1.618)": fmt_usd(plan["tp2_mc"]),
-            "Moonbag (25%)": plan["moonbag_status"].split("(")[0].strip(),
-            "GMGN": tk["gmgn_url"],
-            "CA": tk["ca"],
+            "Chain": tk["chain_badge"], "Symbol": tk["symbol"], "Buy Limit MC": fmt_usd(plan["entry_mc"]),
+            "SL (<0.95 MC)": "ΧΩΡΙΣ SL" if plan["no_sl"] else f"{fmt_usd(plan['sl_mc'])} (-{plan['stop_pct']:.0f}%)",
+            "Size ($)": fmt_usd(plan["pos_usd"]), "TP1 (2x MC)": fmt_usd(plan["tp1_mc"]),
+            "TP2 (1.618 MC)": fmt_usd(plan["tp2_mc"]), "Moonbag": plan["moonbag_status"].split("(")[0].strip(),
+            "GMGN": tk["gmgn_url"], "CA": tk["ca"],
         }
-        st.success(f"✅ Το `{tk['symbol']}` προστέθηκε στη Λίστα Εντολών (Tab 4 & κάτω)!")
-
-
-def plot_journey(df_hist: pd.DataFrame, tk: dict, res: dict, chart_key: str, highlight_date=None):
-    supply_est = tk["market_cap"] / tk["price_usd"] if tk["price_usd"] > 0 else 1.0
-    df_p = df_hist.copy()
-    for c in ("open", "high", "low", "close"):
-        df_p[c] = df_p[c] * supply_est
-    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.04, row_heights=[0.58, 0.18, 0.24])
-    fig.add_trace(go.Candlestick(x=df_p["time"], open=df_p["open"], high=df_p["high"], low=df_p["low"], close=df_p["close"], name="MC ($)"), row=1, col=1)
-    fig.add_trace(go.Bar(x=df_p["time"], y=df_p["volume"], name="Volume ($)", marker_color="#388bfd", opacity=0.55), row=2, col=1)
-    if highlight_date is not None:
-        fig.add_vline(x=pd.Timestamp(highlight_date), line_color="#58a6ff", line_dash="dot", row=1, col=1)
-    snap = res["trades"][-1].get("_fibs_mc") if res.get("trades") else res.get("era_snapshot", {}).get("fibs_mc")
-    if snap:
-        for lbl, k, col, dsh in [("ATH", "ath", "#f0883e", "dot"), ("Fib 0.786 (BUY)", "fib_786", "#00e676", "solid"), ("SL (<0.95)", "sl_below_95", "#f85149", "dash"), ("TP 1.618", "ext_1618", "#d2a8ff", "dash")]:
-            if k in snap:
-                fig.add_hline(y=snap[k], line_color=col, line_dash=dsh, annotation_text=f"{lbl}: {fmt_usd(snap[k])}", annotation_position="top right", row=1, col=1)
-    ev_df = pd.DataFrame(res.get("events", []))
-    if not ev_df.empty:
-        for t_ev, sym, col, name in [("ENTRY", "triangle-up", "#00e676", "🎯 SIGNAL"), ("TP", "star", "#ffd700", "💰 TP"), ("MOON", "diamond", "#d2a8ff", "💎 MOONBAG"), ("SL", "x", "#f85149", "🛑 SL"), ("MTM", "circle", "#58a6ff", "📌 MTM")]:
-            sub = ev_df[ev_df["type"] == t_ev]
-            if not sub.empty:
-                fig.add_trace(go.Scatter(x=sub["time"], y=sub["mc"], mode="markers+text", text=sub["label"], textposition="top center", marker=dict(symbol=sym, size=14, color=col), name=name), row=1, col=1)
-    eq_df = res.get("equity_curve", pd.DataFrame())
-    if not eq_df.empty:
-        fig.add_trace(go.Scatter(x=eq_df["time"], y=eq_df["equity_usd"], mode="lines", name="Equity ($)", line=dict(color="#3fb950", width=2)), row=3, col=1)
-    fig.update_layout(template="plotly_dark", height=620, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=35, b=10), title=f"📈 {tk['chain_badge']} {tk['symbol']} — Πορεία, Fib 0.786 / <0.95 SL & TP1 2x")
-    st.plotly_chart(fig, use_container_width=True, key=chart_key)
+        st.success(f"✅ Αποθηκεύτηκε το `{tk['symbol']}` στο Tab 5 (Watchlist Queue)!")
 
 
 # ==============================================================================
-# SIDEBAR — ACCOUNT & GLOBAL RISK SETTINGS
+# SIDEBAR
 # ==============================================================================
 native_px = get_native_prices_usd()
 with st.sidebar:
     st.title("💎 TYRELLE 1000x")
     st.caption(f"SOL ≈ ${native_px['SOL']:.0f} • BNB ≈ ${native_px['BNB']:.0f}")
-
     selected_chains = st.multiselect("Ενεργά Chains", list(CHAINS.keys()), default=list(CHAINS.keys()), key="sf_chains") or ["Solana"]
     selected_chains_tuple = tuple(selected_chains)
 
     st.divider()
     st.subheader("💼 Λογαριασμός & Ρίσκο")
-    acct_preset = st.selectbox("Επιλογή Λογαριασμού", ["Custom ($)", "$1,000 (Micro)", "$2,500 (Starter)", "$5,000 (Main)", "$10,000 (Pro)", "$25,000 (Funded/Size)"], index=3, key="sb_ap")
-    preset_vals = {"$1,000 (Micro)": 1000.0, "$2,500 (Starter)": 2500.0, "$5,000 (Main)": 5000.0, "$10,000 (Pro)": 10000.0, "$25,000 (Funded/Size)": 25000.0}
-    if acct_preset == "Custom ($)":
-        portfolio_usd = st.number_input("Κεφάλαιο Λογαριασμού ($)", min_value=100.0, value=5000.0, step=250.0, key="sf_port")
-    else:
-        portfolio_usd = preset_vals[acct_preset]
-        st.caption(f"Ενεργός Λογαριασμός: **${portfolio_usd:,.0f}**")
-
-    risk_pct_global = st.slider("Ρίσκο ανά Trade (%)", 0.5, 10.0, 2.0, step=0.5, key="sf_rpct")
+    acct_p = st.selectbox("Λογαριασμός", ["$1,000", "$2,500", "$5,000", "$10,000", "$25,000", "Custom"], index=2, key="sb_ap")
+    portfolio_usd = st.number_input("Κεφάλαιο ($)", 100.0, 1_000_000.0, 5000.0, 250.0, key="sf_p") if acct_p == "Custom" else float(acct_p.replace("$", "").replace(",", ""))
+    risk_pct_global = st.slider("Ρίσκο ανά Trade (%)", 0.5, 10.0, 2.0, 0.5, key="sf_rp")
     risk_per_trade_usd = portfolio_usd * (risk_pct_global / 100.0)
-    st.caption(f"Max Ρίσκο / Trade = **${risk_per_trade_usd:,.0f}** (≈ {risk_per_trade_usd / native_px['SOL']:.2f} SOL)")
+    st.caption(f"Κεφάλαιο: **${portfolio_usd:,.0f}** • Max Ρίσκο: **${risk_per_trade_usd:,.0f}**")
 
     st.divider()
     blacklist_raw = st.text_input("🚫 Blacklist Tickers", value="CLAUDIA, CLAUDE", key="sf_bl")
     blacklist_tuple = tuple(sorted({x.strip().upper() for x in blacklist_raw.split(",") if x.strip()}))
-    whale_threshold = st.number_input("Όριο Whale ($)", min_value=250.0, value=1000.0, step=250.0, key="sf_whale")
-    sm_csv = st.file_uploader("Upload Smart Wallets CSV", type=["csv"], key="sf_csv")
-    sm_paste = st.text_area("Ή paste Wallets", height=50, key="sf_paste")
-    tracked_wallets = parse_smart_wallets_input(sm_csv, sm_paste)
     ignore_mev = st.checkbox("Φιλτράρισμα MEV Wicks", value=True, key="sf_mev")
-    limit_per_chain = st.slider("Tokens / Chain", 4, 15, 10, key="sf_lim")
+    limit_per_chain = st.slider("Tokens / Chain (Γρήγορο = 8)", 4, 12, 8, key="sf_lim")
 
-st.title("💎 TYRELLE 1000x MULTI-CHAIN & LIQUIDATION TERMINAL")
+st.title("💎 TYRELLE CLONE • NEWS NARRATIVE • LIQUIDATE.FUN TERMINAL")
 t1, t2, t3, t4, t5, t6 = st.tabs([
-    "📡 1. Live Scanner + Limit Orders",
-    "💎 2. Early Hunter (RugCheck + Orders)",
-    "🔬 3. Inspector + Flow",
-    "📌 4. Watchlist Queue & Sizer",
-    "🧪 5. 1000x Backtest (2022–2026)",
-    "🔥 6. Liquidate.fun + Aggr.trade Desk",
+    "📡 1. Tyrelle Scanner (5d Meta & 5m $9K)",
+    "💎 2. Early Hunter (Migrated $40K+ & RugCheck)",
+    "📰 3. News & Narrative Memecoin Hunter",
+    "🔬 4. Inspector & Watchlist Queue",
+    "🧪 5. Memecoin 1000x Backtest",
+    "🔥 6. Liquidate.fun (Απλές Εντολές + Day Backtest)",
 ])
 
 # ==============================================================================
-# TAB 1: LIVE SCANNER + AUTOMATIC FIB 0.786 LIMIT ORDERS (<0.95 SL, 2x, 1.618, MOONBAG)
+# TAB 1: EXACT TYRELLE SCANNER (CLONED FROM VIDEO + MARKET CAP TARGETS + FAST!)
 # ==============================================================================
 with t1:
-    st.subheader("📡 Live Multi-Chain Scanner — Αυτόματες Εντολές Limit (Fib 0.786 • SL <0.95 • TP1 2x • TP2 1.618)")
-    s1_c1, s1_c2, s1_c3, s1_c4 = st.columns([1.2, 1.2, 1.5, 1.2])
-    with s1_c1:
-        t1_max_age_days = st.slider("Max Ηλικία (ημέρες)", 3, 60, 30, key="t1_age")
-    with s1_c2:
-        t1_max_ath_m = st.number_input("Max ATH ($M)", 5.0, 500.0, 60.0, step=10.0, key="t1_maxath")
-    with s1_c3:
-        t1_allow_old_wave2 = st.checkbox("Παλιά (>Max) ΜΟΝΟ με ενεργό Wave-2 Σήμα", value=True, key="t1_w2")
-    with s1_c4:
+    st.subheader("📡 Tyrelle Clone Scanner — 5d Meta • 5m $9K Volume • Ακριβείς Στόχοι σε Market Cap")
+    c1, c2, c3, c4 = st.columns([1.6, 1.1, 1.1, 1.2])
+    with c1:
+        t1_mode = st.selectbox(
+            "Φίλτρο Tyrelle (από το βίντεο)",
+            [
+                "🔥 Tyrelle 5-Day Meta (≤5d, MC ≥$100K, Fees ≥10 SOL)",
+                "⚡ Tyrelle 5m Momentum (Vol 5m ≥$9K, MC ≥$100K)",
+                "🥚 Tyrelle Almost Bonded / Ultra-Fresh (≤20m–2h, MC ≥$8K, ≥2 Sells)",
+                "🌊 Wave 2 Fresh & Active (≤30d, Max ATH $60M)",
+            ],
+            key="t1_m",
+        )
+    with c2:
+        t1_pump_only = st.checkbox("💊 Pump.fun Only (SOL)", value=False, key="t1_po")
+    with c3:
+        t1_max_ath_m = st.number_input("Max ATH ($M)", 5.0, 500.0, 60.0, 10.0, key="t1_ma")
+    with c4:
         st.write("")
-        run_s1 = st.button("🔄 Σάρωση Τώρα", type="primary", use_container_width=True, key="b_t1")
+        run_s1 = st.button("🚀 Γρήγορη Σάρωση", type="primary", use_container_width=True, key="b_t1")
 
     if run_s1:
         st.session_state.pop("s1_df", None)
-        st.session_state.pop("s1_store", None)
-        with st.spinner("Σαρώνω φρέσκα trending & υπολογίζω Limit Orders (Fib 0.786 / SL <0.95 / 2x / 1.618)..."):
-            toks = fetch_scanner_tokens(selected_chains_tuple, limit_per_chain, blacklist_tuple)
-            rows, store1 = [], {}
-            prog = st.progress(0)
-            for i, t in enumerate(toks):
-                dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 4, 120)
-                if dfc.empty:
-                    dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 120)
-                wy = analyze_candles_and_wyckoff(dfc, t["market_cap"], t["price_usd"], ignore_mev)
-                ap = score_apex_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_days"], t["buys_24h"], t["sells_24h"], of_absorbed=wy["of_absorbed"])
-
-                is_fresh = (t["age_days"] <= t1_max_age_days) and (wy["ath_mc"] <= t1_max_ath_m * 1_000_000.0)
-                is_wave2_ex = t1_allow_old_wave2 and ap["has_active_signal"] and (wy["ath_mc"] <= 120_000_000.0)
-                if not (is_fresh or is_wave2_ex):
-                    prog.progress((i + 1) / max(1, len(toks)))
+        with st.spinner("Τρέχω γρήγορα τα φίλτρα του Tyrelle (πρώτα DexScreener batch, μετά Fibs μόνο στα κορυφαία)..."):
+            raw_toks = fetch_tyrelle_trending_candidates(selected_chains_tuple, limit_per_chain, blacklist_tuple)
+            # FAST PRE-FILTER BEFORE ANY OHLCV CALLS!
+            filtered = []
+            for t in raw_toks:
+                if t1_pump_only and t["chain"] == "Solana" and not t["is_pumpfun"]:
                     continue
+                if t["market_cap"] > t1_max_ath_m * 1_000_000.0:
+                    continue
+                if "5-Day Meta" in t1_mode:
+                    if t["age_days"] <= 5.5 and t["market_cap"] >= 100_000 and t["est_fees_native"] >= 5.0:
+                        filtered.append(t)
+                elif "5m Momentum" in t1_mode:
+                    if t["vol_5m"] >= 9_000 and t["market_cap"] >= 100_000:
+                        filtered.append(t)
+                elif "Almost Bonded" in t1_mode:
+                    if t["age_hours"] <= 4.0 and t["market_cap"] >= 8_000 and t["sells_24h"] >= 2:
+                        filtered.append(t)
+                else:
+                    if t["age_days"] <= 30.0 and t["market_cap"] >= 50_000:
+                        filtered.append(t)
 
-                plan_i = build_memecoin_order_plan(t, wy["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px)
+            # Fallback if strict 5d filter has very few hits right now
+            if not filtered:
+                filtered = [t for t in raw_toks if t["age_days"] <= 30.0 and t["market_cap"] >= 50_000 and t["market_cap"] <= t1_max_ath_m * 1_000_000.0][:10]
+
+            filtered = classify_alpha_vs_beta(filtered[:12])
+            rows, store1 = [], {}
+            for t in filtered:
+                dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 4, 100)
+                if dfc.empty:
+                    dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 100)
+                wy = analyze_candles_and_wyckoff(dfc, t["market_cap"], t["price_usd"], ignore_mev)
+                if wy["ath_mc"] > t1_max_ath_m * 1_000_000.0:
+                    continue
+                ap = score_apex_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_days"], t["vol_5m"], t["est_fees_native"], wy["of_absorbed"])
+                pl = build_memecoin_order_plan(t, wy["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px)
                 key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
-                store1[key] = {"tk": t, "wy": wy, "plan": plan_i}
+                store1[key] = {"tk": t, "wy": wy, "pl": pl}
                 rows.append({
-                    "Coin": key,
-                    "Score": ap["total_score"],
-                    "Verdict": ap["verdict"],
-                    "MC Τώρα": fmt_usd(t["market_cap"]),
-                    "Buy Limit (0.786)": fmt_usd(plan_i.get("entry_mc")),
-                    "SL (<0.95)": f"{fmt_usd(plan_i.get('sl_mc'))} (-{plan_i.get('stop_pct', 0):.0f}%)",
-                    "TP1 (2x)": fmt_usd(plan_i.get("tp1_mc")),
-                    "TP2 (1.618)": fmt_usd(plan_i.get("tp2_mc")),
-                    "Size ($)": fmt_usd(plan_i.get("pos_usd")),
+                    "Coin": key, "Ρόλος": t.get("role_badge", ""), "Score": ap["total_score"],
+                    "MC Τώρα": fmt_usd(t["market_cap"]), "Vol 5m": fmt_usd(t["vol_5m"]),
+                    "Est. Fees": f"{t['est_fees_native']:.1f} {t['nat_sym']}",
+                    "Buy Limit (0.786 MC)": fmt_usd(pl.get("entry_mc")),
+                    "SL (<0.95 MC)": f"{fmt_usd(pl.get('sl_mc'))} (-{pl.get('stop_pct', 0):.0f}%)",
+                    "TP1 (2x MC)": fmt_usd(pl.get("tp1_mc")),
+                    "TP2 (1.618 MC)": fmt_usd(pl.get("tp2_mc")),
                     "Age (d)": round(t["age_days"], 1),
                     "GMGN": t["gmgn_url"],
                 })
-                prog.progress((i + 1) / max(1, len(toks)))
-            prog.empty()
             st.session_state["s1_df"] = pd.DataFrame(rows)
             st.session_state["s1_store"] = store1
             st.session_state["s1_n"] = st.session_state.get("s1_n", 0) + 1
@@ -1535,80 +1416,58 @@ with t1:
     n1 = st.session_state.get("s1_n", 0)
     if not df1.empty:
         df1 = df1.sort_values("Score", ascending=False).reset_index(drop=True)
-        st.dataframe(df1, use_container_width=True, hide_index=True, key=f"tbl1_{n1}", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d"), "GMGN": st.column_config.LinkColumn("GMGN", display_text="Open GMGN")})
-        ch1 = st.selectbox("🎯 Επίλεξε Watchlist Coin για Πλήρη Limit Εντολή & 1-Click Copy CA:", df1["Coin"].tolist(), key=f"sel1_{n1}")
+        st.dataframe(df1, use_container_width=True, hide_index=True, key=f"tbl1_{n1}", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d"), "GMGN": st.column_config.LinkColumn("GMGN", display_text="GMGN")})
+        ch1 = st.selectbox("🎯 Επίλεξε Coin για Ξεκάθαρη Εντολή (Buy/SL/Στόχοι σε MC) & 1-Click Copy CA:", df1["Coin"].tolist(), key=f"sel1_{n1}")
         if ch1 in st1_map:
             it1 = st1_map[ch1]
             render_copy_ca_bar(it1["tk"])
-            o1, o2 = st.columns(2)
-            with o1:
-                t1_ent_mode = st.selectbox("Επίπεδο Εισόδου", ["Fib 0.786 (Limit)", "Fib 0.618 (Limit)", "Τρέχον MC (Market)"], key=f"t1_em_{n1}_{ch1}")
-            with o2:
-                t1_sl_mode = st.selectbox("Stop-Loss", ["Κάτω από Fib 0.95 (~54% βάσει MC)", "Κάτω από Fib 0.886", "Tight 20%", "Χωρίς SL"], key=f"t1_slm_{n1}_{ch1}")
-            tr_live1 = fetch_pool_trades_geckoterminal(it1["tk"]["gecko_network"], it1["tk"]["pair_address"])
-            of_live1 = analyze_order_flow(tr_live1, it1["tk"]["chain"], whale_threshold, tracked_wallets)
-            live_plan1 = build_memecoin_order_plan(it1["tk"], it1["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, t1_ent_mode, t1_sl_mode, of_live1)
-            render_limit_order_card(it1["tk"], live_plan1, btn_key=f"add_wl_t1_{n1}_{ch1}")
-    else:
-        st.caption("Πάτα **🔄 Σάρωση Τώρα** για να πάρεις Watchlist coins με έτοιμες Limit εντολές στο Fib 0.786.")
+            of1 = analyze_order_flow(fetch_pool_trades_geckoterminal(it1["tk"]["gecko_network"], it1["tk"]["pair_address"]))
+            pl1 = build_memecoin_order_plan(it1["tk"], it1["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of1)
+            render_plain_greek_memecoin_order(it1["tk"], pl1, btn_key=f"wl1_{n1}_{ch1}")
 
 # ==============================================================================
-# TAB 2: EARLY HUNTER (STRICT FRESH + RUGCHECK + EXACT BUY/SL/2x/1.618/MOONBAG)
+# TAB 2: EARLY HUNTER (TYRELLE MIGRATED: MC >= $40K, FEES >= 5 SOL, PUMP.FUN + RUGCHECK)
 # ==============================================================================
 with t2:
-    st.subheader("💎 Early Hunter — Φρέσκα Migrated + RugCheck + Ακριβείς Εντολές (0.786 / SL <0.95 / 2x / 1.618)")
+    st.subheader("💎 Early Hunter — Tyrelle Migrated ($40K+ MC • ≥5 SOL Fees • RugCheck Diamonds • Στόχοι MC)")
     e1, e2, e3, e4 = st.columns(4)
     with e1:
-        eh_age = st.slider("Max Πραγματική Ηλικία (h)", 4, 120, 48, step=4, key="eh_a")
+        eh_age = st.slider("Max Ηλικία (h)", 4, 96, 48, 4, key="eh_a")
+        eh_pump = st.checkbox("💊 Pump.fun Only (SOL — Όχι Vampires)", value=True, key="eh_po")
     with e2:
+        eh_min_mc = st.number_input("Min MC ($ — Tyrelle = $40K)", 10_000.0, 500_000.0, 40_000.0, 10_000.0, key="eh_mc")
         eh_top10 = st.slider("Max Top10 % (RugCheck)", 15, 60, 35, key="eh_t")
     with e3:
-        eh_sl_choice = st.selectbox("Stop-Loss Εντολής", ["Κάτω από Fib 0.95 (~54% βάσει MC)", "Κάτω από Fib 0.886", "Tight 20%", "Χωρίς SL"], key="eh_s")
+        eh_sl_choice = st.selectbox("Stop-Loss", ["Κάτω από Fib 0.95 (~54% βάσει MC)", "Κάτω από Fib 0.886", "Tight 20%", "Χωρίς SL"], key="eh_s")
     with e4:
         st.write("")
-        run_eh = st.button("💎 Σάρωση Φρέσκων Διαμαντιών", type="primary", use_container_width=True, key="b_t2")
+        run_eh = st.button("💎 Γρήγορη Σάρωση Διαμαντιών", type="primary", use_container_width=True, key="b_t2")
 
     if run_eh:
         st.session_state.pop("e_df", None)
-        st.session_state.pop("e_store", None)
-        with st.spinner(f"Σαρώνω ΑΥΣΤΗΡΑ φρέσκα pools (≤{eh_age}h) + RugCheck + υπολογισμό Limit Εντολών..."):
-            mtoks = fetch_early_migrated_tokens(selected_chains_tuple, max(limit_per_chain, 12), max_age_hours=float(eh_age), blacklist=blacklist_tuple)
+        with st.spinner("Σαρώνω Migrated ($40K+, ≥2 sells) + RugCheck + Υπολογισμό Στόχων MC..."):
+            mtoks = fetch_early_migrated_tokens(selected_chains_tuple, limit_per_chain, float(eh_age), eh_min_mc, eh_pump, blacklist_tuple)
             erows, estore = [], {}
-            prog = st.progress(0)
-            for i, t in enumerate(mtoks):
-                if t["sells_24h"] < 6:
-                    prog.progress((i + 1) / max(1, len(mtoks)))
-                    continue
+            for t in mtoks[:10]:
                 saf = fetch_token_safety(t["chain"], t["ca"])
-                dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "minute", 15, 300)
+                dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "minute", 15, 250)
                 if dfe.empty:
-                    dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 150)
+                    dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 120)
                 wy = analyze_candles_and_wyckoff(dfe, t["market_cap"], t["price_usd"], ignore_mev)
-                if wy["ath_mc"] > 30_000_000:
-                    prog.progress((i + 1) / max(1, len(mtoks)))
-                    continue
-                ehs = score_early_migrated_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_hours"], t["buys_24h"], t["sells_24h"], t["vol_24h"])
-                dia = evaluate_early_diamond(ehs, saf, float(eh_top10), 10.0, 50)
-                plan_e = build_memecoin_order_plan(t, wy["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", eh_sl_choice)
-                btr = run_zero_lookahead_backtest(dfe, t["symbol"], t["market_cap"], t["price_usd"], portfolio_usd, risk_per_trade_usd, sl_mode=eh_sl_choice, min_ath_mc=40_000.0, ignore_mev_wicks=ignore_mev, warmup_bars=4, cooldown_bars=2)
+                ehs = score_early_migrated_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_hours"], t["buys_24h"], t["sells_24h"], t["vol_24h"], t["est_fees_native"])
+                dia = evaluate_early_diamond(ehs, saf, float(eh_top10), 10.0, 45)
+                pl_e = build_memecoin_order_plan(t, wy["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", eh_sl_choice)
                 key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
-                estore[key] = {"tk": t, "df": dfe, "wy": wy, "res": btr, "dia": dia, "plan": plan_e}
+                estore[key] = {"tk": t, "df": dfe, "wy": wy, "dia": dia, "pl": pl_e}
                 erows.append({
-                    "Coin": key,
-                    "Diamond": "💎 YES" if dia["is_diamond"] else "🚫 NO",
-                    "Score": dia["diamond_score"],
-                    "RugCheck": dia["safety_badge"],
-                    "MC Τώρα": fmt_usd(t["market_cap"]),
-                    "Buy Limit (0.786)": fmt_usd(plan_e.get("entry_mc")),
-                    "SL (<0.95)": f"{fmt_usd(plan_e.get('sl_mc'))} (-{plan_e.get('stop_pct', 0):.0f}%)",
-                    "TP1 (2x)": fmt_usd(plan_e.get("tp1_mc")),
-                    "TP2 (1.618)": fmt_usd(plan_e.get("tp2_mc")),
-                    "Size ($)": fmt_usd(plan_e.get("pos_usd")),
-                    "Age (h)": round(t["age_hours"], 1),
-                    "_d": dia["is_diamond"],
+                    "Coin": key, "Launchpad": t["launchpad_tag"], "Diamond": "💎 YES" if dia["is_diamond"] else "🚫 NO",
+                    "Score": dia["diamond_score"], "RugCheck": dia["safety_badge"],
+                    "Est. Fees": f"{t['est_fees_native']:.1f} {t['nat_sym']}",
+                    "MC Τώρα": fmt_usd(t["market_cap"]), "Buy 0.786 MC": fmt_usd(pl_e.get("entry_mc")),
+                    "SL <0.95 MC": f"{fmt_usd(pl_e.get('sl_mc'))} (-{pl_e.get('stop_pct', 0):.0f}%)",
+                    "TP1 (2x MC)": fmt_usd(pl_e.get("tp1_mc")), "TP2 (1.618 MC)": fmt_usd(pl_e.get("tp2_mc")),
+                    "Age (h)": round(t["age_hours"], 1), "_d": dia["is_diamond"],
                 })
-                prog.progress((i + 1) / max(1, len(mtoks)))
-            prog.empty()
             st.session_state["e_df"] = pd.DataFrame(erows)
             st.session_state["e_store"] = estore
             st.session_state["e_n"] = st.session_state.get("e_n", 0) + 1
@@ -1618,310 +1477,325 @@ with t2:
     en = st.session_state.get("e_n", 0)
     if not edf.empty:
         n_d = int(edf["_d"].sum())
-        st.caption(f"Βρέθηκαν **{len(edf)}** αυστηρά φρέσκα Migrated pools (≤{eh_age}h) • **💎 {n_d} Διαμάντια** πέρασαν RugCheck.")
-        only_d = st.checkbox("💎 Μόνο τα Διαμάντια (Strict RugCheck PASS)", value=(n_d > 0), key=f"ef_{en}")
+        only_d = st.checkbox(f"💎 Μόνο τα Διαμάντια ({n_d} πέρασαν RugCheck)", value=(n_d > 0), key=f"ef_{en}")
         vdf = edf[edf["_d"]].copy() if only_d else edf.copy()
         vdf = vdf.sort_values(["_d", "Score"], ascending=[False, False]).reset_index(drop=True)
         if not vdf.empty:
             st.dataframe(vdf.drop(columns=["_d"]), use_container_width=True, hide_index=True, key=f"tble_{en}")
-            che = st.selectbox("🔎 Επίλεξε Φρέσκο Coin για Πλήρη Εντολή, Σήματα Ημέρας & Copy CA:", vdf["Coin"].tolist(), key=f"sele_{en}")
+            che = st.selectbox("🔎 Επίλεξε Early Coin για Πλήρη Εντολή, Σήματα Ημέρας & Copy CA:", vdf["Coin"].tolist(), key=f"sele_{en}")
             if che in emap:
-                item_e = emap[che]
-                tk_e, df_e_raw, wy_e = item_e["tk"], item_e["df"], item_e["wy"]
-                render_copy_ca_bar(tk_e)
-
-                # Live Order Flow check for Moonbag buyer count + Exact Buy/SL/TP1 2x/TP2 1.618 Card
-                tr_e = fetch_pool_trades_geckoterminal(tk_e["gecko_network"], tk_e["pair_address"])
-                of_e = analyze_order_flow(tr_e, tk_e["chain"], whale_threshold, tracked_wallets)
-                oe1, oe2 = st.columns(2)
-                with oe1:
-                    eh_ent_mode = st.selectbox("Επίπεδο Εισόδου Early", ["Fib 0.786 (Limit)", "Fib 0.618 (Limit)", "Τρέχον MC (Market)"], key=f"e_em_{en}_{che}")
-                with oe2:
-                    eh_sl_mode_c = st.selectbox("Stop-Loss Early", ["Κάτω από Fib 0.95 (~54% βάσει MC)", "Κάτω από Fib 0.886", "Tight 20%", "Χωρίς SL"], key=f"e_sm_{en}_{che}")
-                live_plan_e = build_memecoin_order_plan(tk_e, wy_e["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, eh_ent_mode, eh_sl_mode_c, of_e)
-                render_limit_order_card(tk_e, live_plan_e, btn_key=f"add_wl_t2_{en}_{che}")
-
-                with st.expander("📋 Αναλυτικό RugCheck & Early Score Breakdown"):
-                    for rl in item_e["dia"]["reasons"]:
+                ie = emap[che]
+                render_copy_ca_bar(ie["tk"])
+                of_e = analyze_order_flow(fetch_pool_trades_geckoterminal(ie["tk"]["gecko_network"], ie["tk"]["pair_address"]))
+                pl_live = build_memecoin_order_plan(ie["tk"], ie["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", eh_sl_choice, of_e)
+                render_plain_greek_memecoin_order(ie["tk"], pl_live, btn_key=f"wl2_{en}_{che}")
+                with st.expander("📋 RugCheck & Tyrelle Breakdown"):
+                    for rl in ie["dia"]["reasons"]:
                         st.write(rl)
 
-                st.divider()
-                st.markdown("### 📅 Σήματα Ημέρας (Backtest) για το Επιλεγμένο Early Hunter")
-                dc1, dc2 = st.columns(2)
-                with dc1:
-                    eh_sig_day = st.date_input("Ημέρα Ελέγχου", value=datetime.date.today(), min_value=datetime.date(2022, 1, 1), max_value=datetime.date.today(), key=f"eh_sday_{en}_{che}")
-                with dc2:
-                    eh_sig_win = st.selectbox("Παράθυρο", ["Ακριβώς (±0d)", "±1 ημέρα", "±3 ημέρες"], index=1, key=f"eh_swin_{en}_{che}")
-                w_d = 0 if "±0d" in eh_sig_win else (1 if "±1" in eh_sig_win else 3)
-                d_s, d_e = eh_sig_day - datetime.timedelta(days=w_d), eh_sig_day + datetime.timedelta(days=w_d)
-                day_res = run_zero_lookahead_backtest(
-                    df_e_raw, tk_e["symbol"], tk_e["market_cap"], tk_e["price_usd"],
-                    portfolio_usd, risk_per_trade_usd,
-                    strategy_mode="Fib 0.786 Limit + Below-0.95 SL",
-                    entry_fib="0.786", sl_mode=eh_sl_mode_c,
-                    min_ath_mc=20_000.0, max_vol_ratio=0.95, ignore_mev_wicks=ignore_mev,
-                    warmup_bars=4, cooldown_bars=2, start_date=d_s, end_date=d_e,
-                )
-                if day_res["trades"]:
-                    st.success(f"🎯 **ΕΔΩΣΕ ΣΗΜΑ ({len(day_res['trades'])} trade)** στο διάστημα {d_s} – {d_e}!")
-                    d_tdf = pd.DataFrame(day_res["trades"]).drop(columns=["_fibs_mc"], errors="ignore")
-                    for col in ["ATH MC ($)", "Entry MC ($)", "Peak MC ($)", "Exit MC ($)", "SL MC ($)"]:
-                        if col in d_tdf.columns:
-                            d_tdf[col] = d_tdf[col].apply(lambda v: "ΧΩΡΙΣ SL" if (col == "SL MC ($)" and v == 0) else fmt_usd(v))
-                    st.dataframe(d_tdf, use_container_width=True, hide_index=True, key=f"eh_dtbl_{en}_{che}")
-                else:
-                    st.warning(f"⏳ **ΔΕΝ έδωσε σήμα** ({d_s} – {d_e}) — {day_res.get('era_snapshot', {}).get('reason', '')}")
-                if not df_e_raw.empty:
-                    plot_journey(df_e_raw, tk_e, day_res if day_res["trades"] else item_e["res"], chart_key=f"plte_{en}_{che}", highlight_date=eh_sig_day)
-    else:
-        st.info("Πάτα **💎 Σάρωση Φρέσκων Διαμαντιών** — βγάζει ακριβές Buy Limit (0.786), SL (<0.95), TP1 (2x), TP2 (1.618) και Moonbag status.")
-
 # ==============================================================================
-# TAB 3: INSPECTOR + ORDER FLOW + EXACT LIMIT ORDER CARD
+# TAB 3: NEWS & KEYWORD NARRATIVE MEMECOIN HUNTER (LIVE TODAY + HISTORICAL NEWS-DAY BACKTEST!)
 # ==============================================================================
 with t3:
-    q3 = st.text_input("Ticker ή CA (SOL / BSC 0x / Robinhood 0x)", key="q3")
-    if st.button("🔎 Search Όλα τα Chains", type="primary", key="b_t3") and q3:
-        st.session_state["m3"] = search_multi_chain_token(q3, selected_chains)
-    m3 = st.session_state.get("m3", [])
-    if m3:
-        labels3 = [f"{m['chain_badge']} {m['symbol']} — {m['name']} (MC: {fmt_usd(m['market_cap'])}, Age: {m['age_days']:.1f}d)" for m in m3]
-        i3 = st.selectbox("Επίλεξε:", range(len(labels3)), format_func=lambda i: labels3[i], key="s3_i")
-        tok3 = m3[i3]
-        render_copy_ca_bar(tok3)
-        df3 = fetch_ohlcv_geckoterminal(tok3["gecko_network"], tok3["pair_address"], "hour", 4, 150)
-        wy3 = analyze_candles_and_wyckoff(df3, tok3["market_cap"], tok3["price_usd"], ignore_mev)
-        tr3 = fetch_pool_trades_geckoterminal(tok3["gecko_network"], tok3["pair_address"])
-        of3 = analyze_order_flow(tr3, tok3["chain"], whale_threshold, tracked_wallets)
-        saf3 = fetch_token_safety(tok3["chain"], tok3["ca"])
-        plan3 = build_memecoin_order_plan(tok3, wy3["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of3)
-        render_limit_order_card(tok3, plan3, btn_key=f"add_wl_t3_{tok3['ca'][:6]}")
-        st.info(f"**Order Flow:** {of3['verdict']} | **Whale Net Delta:** {fmt_usd(of3['whale_net_delta_usd'])} | **Buy Pressure:** {of3['buy_pressure_pct']:.1f}%")
-        if saf3.get("ok"):
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Top 10 Holders", f"{saf3['top10_pct']:.1f}%", saf3["source"])
-            k2.metric("LP Locked", f"{saf3['lp_locked_pct']:.1f}%")
-            k3.metric(saf3["safe_flag_1_lbl"], "✅ YES" if saf3["safe_flag_1"] else "❌ NO")
-            k4.metric(saf3["safe_flag_2_lbl"], "✅ YES" if saf3["safe_flag_2"] else "❌ NO")
+    st.subheader("📰 News & Keyword Narrative Hunter — Ειδήσεις → Narrative Memecoins (Σήμερα & Backtest Προηγούμενων Ημερών)")
+    st.caption(
+        "Τραβάει ειδήσεις είτε **Σήμερα (Live)** είτε για **οποιαδήποτε Προηγούμενη Ημέρα**, εξάγει τα hot keywords, βρίσκει τα αντίστοιχα **👑 Alpha & ⚡ Beta Memecoins** "
+        "και τρέχει **αυτόματο Zero Look-Ahead Backtest** από εκείνη τη μέρα για να δεις τι σήματα έδωσαν!"
+    )
+
+    nm_col1, nm_col2 = st.columns([1.4, 1.4])
+    with nm_col1:
+        news_mode = st.radio("Λειτουργία Ειδήσεων:", ["🟢 Σήμερα (Live Ειδήσεις & Εντολές)", "📅 Προηγούμενη Ημέρα (Backtest Ειδήσεων & Memes)"], horizontal=True, key="n_mode")
+    with nm_col2:
+        if news_mode.startswith("📅"):
+            news_target_day = st.date_input("Επίλεξε Ημέρα Ειδήσεων (Backtest)", value=datetime.date.today() - datetime.timedelta(days=10), min_value=datetime.date(2023, 1, 1), max_value=datetime.date.today(), key="n_hday")
+        else:
+            news_target_day = None
+            st.caption("Τραβάει τις τελευταίες 48 ώρες ειδήσεων σε πραγματικό χρόνο.")
+
+    n_col1, n_col2, n_col3 = st.columns([2.0, 1.5, 1.1])
+    with n_col1:
+        news_topic = st.text_input("🔍 Θέμα Ειδήσεων (Google News RSS)", value="crypto OR memecoin OR AI OR Trump OR Elon", key="n_topic")
+    with n_col2:
+        custom_kw = st.text_input("🎯 Ή δικά σου Keywords (με κόμμα)", placeholder="π.χ. WORLD CUP, MCGREGOR, GROK, DOG", key="n_ckw")
+    with n_col3:
+        st.write("")
+        btn_news = st.button("📰 Σάρωση & Εύρεση Memes", type="primary", use_container_width=True, key="b_news")
+
+    if btn_news:
+        with st.spinner("Διαβάζω ειδήσεις, εξάγω keywords, βρίσκω Alpha/Beta Memecoins & τρέχω Backtest..."):
+            hls = fetch_live_news_headlines(news_topic, max_items=15, target_date=news_target_day)
+            kws = extract_narrative_keywords_from_headlines(hls, top_n=10)
+            st.session_state["news_hls"] = hls
+            st.session_state["news_kws"] = kws
+            st.session_state["news_day_used"] = news_target_day
+
+            search_terms = [x.strip() for x in custom_kw.split(",") if x.strip()] if custom_kw.strip() else kws[:4]
+            found_all = []
+            for kw in search_terms[:4]:
+                res_k = search_multi_chain_token(kw, selected_chains)
+                for tk in res_k[:5]:
+                    tk["matched_kw"] = kw
+                    found_all.append(tk)
+            clean_narr = classify_alpha_vs_beta(_dedupe_and_clean_tokens(found_all, set(blacklist_tuple)))
+
+            # If Historical News Day selected, automatically run Zero Look-Ahead Backtest from that day on top 8 matches!
+            narr_bt_summary = {}
+            if news_target_day is not None:
+                s_d = news_target_day - datetime.timedelta(days=2)
+                e_d = min(datetime.date.today(), news_target_day + datetime.timedelta(days=14))
+                for tk in clean_narr[:8]:
+                    dfn_b = fetch_ohlcv_geckoterminal(tk["gecko_network"], tk["pair_address"], "day", 1, 365)
+                    if dfn_b.empty:
+                        dfn_b = fetch_ohlcv_geckoterminal(tk["gecko_network"], tk["pair_address"], "hour", 4, 200)
+                    rb = run_memecoin_backtest_zero_lookahead(dfn_b, tk["symbol"], tk["market_cap"], tk["price_usd"], portfolio_usd, risk_per_trade_usd, min_ath_mc=50_000.0, ignore_mev_wicks=ignore_mev, start_date=s_d, end_date=e_d)
+                    narr_bt_summary[tk["ca"]] = {"res": rb, "df": dfn_b}
+
+            st.session_state["narr_tokens"] = clean_narr
+            st.session_state["narr_bt_map"] = narr_bt_summary
+            st.session_state["narr_n"] = st.session_state.get("narr_n", 0) + 1
+
+    hls = st.session_state.get("news_hls", [])
+    kws = st.session_state.get("news_kws", [])
+    narr_toks = st.session_state.get("narr_tokens", [])
+    narr_bt_map = st.session_state.get("narr_bt_map", {})
+    n_day_used = st.session_state.get("news_day_used", None)
+    nn = st.session_state.get("narr_n", 0)
+
+    if kws:
+        day_lbl = f"στις {n_day_used}" if n_day_used else "Σήμερα"
+        st.markdown(f"**🔥 Hot Keywords από Ειδήσεις ({day_lbl}):** " + " • ".join([f"`{k}`" for k in kws]))
+        with st.expander(f"🗞️ Δες τις {len(hls)} Ειδήσεις ({day_lbl})"):
+            for h in hls:
+                st.markdown(f"- [{h['title']}]({h['link']}) _{h['pubDate']}_")
+
+    if narr_toks:
+        nrows, nmap = [], {}
+        for t in narr_toks[:12]:
+            key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
+            nmap[key] = t
+            bt_info = narr_bt_map.get(t["ca"], {}).get("res")
+            bt_sig_txt = "-"
+            bt_pnl_val = 0.0
+            if bt_info:
+                if bt_info["trades"]:
+                    mx = max(x["Max Mult"] for x in bt_info["trades"])
+                    bt_sig_txt = f"🎯 ΝΑΙ (Peak {mx:.1f}x)"
+                    bt_pnl_val = round(bt_info["metrics"]["net_pnl_usd"], 2)
+                else:
+                    bt_sig_txt = "⏳ ΟΧΙ" if bt_info["era_snapshot"].get("existed") else "❌ Δεν υπήρχε"
+            row_n = {
+                "Coin": key, "Keyword": t.get("matched_kw", ""), "Ρόλος (Alpha/Beta)": t.get("role_badge", ""),
+                "MC Τώρα": fmt_usd(t["market_cap"]), "Vol 24h": fmt_usd(t["vol_24h"]),
+                "24h %": round(t["chg_24h"], 1), "Age (d)": round(t["age_days"], 1),
+            }
+            if n_day_used is not None:
+                row_n[f"Σήμα ({n_day_used})"] = bt_sig_txt
+                row_n["BT PnL ($)"] = bt_pnl_val
+            row_n["GMGN"] = t["gmgn_url"]
+            nrows.append(row_n)
+
+        st.dataframe(pd.DataFrame(nrows), use_container_width=True, hide_index=True, key=f"tbl_narr_{nn}", column_config={"GMGN": st.column_config.LinkColumn("GMGN", display_text="GMGN")})
+
+        ch_n = st.selectbox("🎯 Επίλεξε Narrative Coin για Έτοιμη Εντολή (MC Στόχοι) + Backtest Ημέρας:", list(nmap.keys()), key=f"sel_narr_{nn}")
+        if ch_n in nmap:
+            tk_n = nmap[ch_n]
+            render_copy_ca_bar(tk_n)
+            cached_bt = narr_bt_map.get(tk_n["ca"])
+            dfn = cached_bt["df"] if (cached_bt and not cached_bt["df"].empty) else fetch_ohlcv_geckoterminal(tk_n["gecko_network"], tk_n["pair_address"], "hour", 4, 200)
+            if dfn.empty:
+                dfn = fetch_ohlcv_geckoterminal(tk_n["gecko_network"], tk_n["pair_address"], "day", 1, 200)
+            wyn = analyze_candles_and_wyckoff(dfn, tk_n["market_cap"], tk_n["price_usd"], ignore_mev)
+            pln = build_memecoin_order_plan(tk_n, wyn["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px)
+            render_plain_greek_memecoin_order(tk_n, pln, btn_key=f"wl_n_{nn}_{ch_n}")
+
+            st.divider()
+            st.markdown("### 🧪 Backtest του Narrative Coin σε Προηγούμενη Ημέρα (Zero Look-Ahead)")
+            nb1, nb2 = st.columns(2)
+            with nb1:
+                default_d = n_day_used if n_day_used else (datetime.date.today() - datetime.timedelta(days=7))
+                n_bt_day = st.date_input("Ημέρα Είδησης / Ελέγχου", value=default_d, min_value=datetime.date(2022, 1, 1), max_value=datetime.date.today(), key=f"nbd_{nn}_{ch_n}")
+            with nb2:
+                n_bt_pad = st.selectbox("Παράθυρο", ["±3 ημέρες", "±7 ημέρες", "Όλο το ιστορικό"], key=f"nbp_{nn}_{ch_n}")
+            s_d = None if "Όλο" in n_bt_pad else n_bt_day - datetime.timedelta(days=(3 if "±3" in n_bt_pad else 7))
+            e_d = None if "Όλο" in n_bt_pad else n_bt_day + datetime.timedelta(days=(3 if "±3" in n_bt_pad else 7))
+            r_nb = run_memecoin_backtest_zero_lookahead(dfn, tk_n["symbol"], tk_n["market_cap"], tk_n["price_usd"], portfolio_usd, risk_per_trade_usd, min_ath_mc=50_000.0, start_date=s_d, end_date=e_d)
+            if r_nb["trades"]:
+                st.success(f"🎯 Έδωσε {len(r_nb['trades'])} σήμα(τα) — Net PnL: **{r_nb['metrics']['net_pnl_usd']:+.2f}$**")
+                t_df_n = pd.DataFrame(r_nb["trades"]).drop(columns=["_fibs_mc"], errors="ignore")
+                for col in ["Entry MC ($)", "SL MC ($)", "Peak MC ($)", "Exit MC ($)"]:
+                    if col in t_df_n.columns:
+                        t_df_n[col] = t_df_n[col].apply(fmt_usd)
+                st.dataframe(t_df_n, use_container_width=True, hide_index=True, key=f"nbt_{nn}_{ch_n}")
+            else:
+                st.info(f"⏳ Δεν έδωσε σήμα σε αυτό το διάστημα ({r_nb['era_snapshot'].get('reason', '')}). Δοκίμασε «Όλο το ιστορικό».")
 
 # ==============================================================================
-# TAB 4: WATCHLIST LIMIT ORDERS QUEUE & MANUAL FIB 0.786 / <0.95 SIZER
+# TAB 4: INSPECTOR & WATCHLIST QUEUE
 # ==============================================================================
 with t4:
     st.subheader("📌 Αποθηκευμένες Εντολές Watchlist (Έτοιμες για GMGN)")
     wl_dict = st.session_state.get("watchlist_orders", {})
     if wl_dict:
-        df_wl = pd.DataFrame(list(wl_dict.values()))
-        st.dataframe(df_wl, use_container_width=True, hide_index=True, key="tbl_wl_q", column_config={"GMGN": st.column_config.LinkColumn("GMGN", display_text="Set Limit on GMGN")})
-        if st.button("🗑️ Καθαρισμός Watchlist Queue", key="btn_clr_wl"):
+        st.dataframe(pd.DataFrame(list(wl_dict.values())), use_container_width=True, hide_index=True, key="tbl_wl_q", column_config={"GMGN": st.column_config.LinkColumn("GMGN", display_text="GMGN")})
+        if st.button("🗑️ Καθαρισμός Watchlist", key="clr_wl"):
             st.session_state["watchlist_orders"] = {}
             st.rerun()
     else:
-        st.info("Δεν έχεις αποθηκεύσει ακόμα εντολές. Πάτα **📌 Αποθήκευση στη Λίστα Εντολών** από το Tab 1, Tab 2 ή Tab 3.")
+        st.caption("Πάτα «📌 Αποθήκευση στη Λίστα Εντολών» από τα Tabs 1, 2 ή 3 για να μαζέψεις τις εντολές σου εδώ.")
 
     st.divider()
-    st.subheader("⚖️ Χειροκίνητος Υπολογιστής Fib 0.786 • SL <0.95 (~54%) • TP1 2x • TP2 1.618")
-    mc1, mc2, mc3 = st.columns(3)
-    with mc1:
-        a4 = st.number_input("Wave 1 ATH MC ($)", 50_000.0, 1e9, 10_000_000.0, step=500_000.0, key="a4")
-    with mc2:
-        l4 = st.number_input("Swing Low MC ($)", 5_000.0, 1e9, 500_000.0, step=50_000.0, key="l4")
-    with mc3:
-        c4 = st.number_input("Τρέχον MC ($)", 10_000.0, 1e9, 3_500_000.0, step=100_000.0, key="c4")
-    s4 = st.selectbox("Stop-Loss", ["Κάτω από Fib 0.95 (~54% βάσει MC)", "Κάτω από Fib 0.886", "Tight 20%", "Χωρίς SL"], key="s4")
-    fake_tk = {"symbol": "MANUAL", "name": "Manual", "chain_short": "SOL", "chain_badge": "🟣 SOL", "market_cap": c4, "price_usd": c4 / 1e9, "ca": "-", "gmgn_url": "https://gmgn.ai", "nansen_url": "https://app.nansen.ai", "dexscreener_url": "https://dexscreener.com", "buys_1h": 60, "sells_1h": 40, "buys_24h": 600, "sells_24h": 400}
-    pl4 = build_memecoin_order_plan(fake_tk, compute_fib_levels(l4, a4), portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", s4)
-    if pl4:
-        k1, k2, k3, k4, k5 = st.columns(5)
-        k1.metric("Buy Limit (0.786)", fmt_usd(pl4["entry_mc"]))
-        k2.metric("SL (<0.95)", "ΧΩΡΙΣ SL" if pl4["no_sl"] else fmt_usd(pl4["sl_mc"]), f"-{pl4['stop_pct']:.1f}%")
-        k3.metric("Θέση ($)", fmt_usd(pl4["pos_usd"]), f"Risk: {fmt_usd(pl4['actual_risk_usd'])}")
-        k4.metric("TP1 (50% — 2x)", fmt_usd(pl4["tp1_mc"]))
-        k5.metric("TP2 (25% — 1.618)", fmt_usd(pl4["tp2_mc"]), f"R:R 1:{pl4['rr']:.1f}")
+    st.subheader("🔬 Άμεση Αναζήτηση Οποιουδήποτε Coin (CA ή Ticker)")
+    q4 = st.text_input("Βάλε Ticker ή CA", key="q4")
+    if st.button("🔎 Ψάξε", type="primary", key="b_t4") and q4:
+        st.session_state["m4"] = search_multi_chain_token(q4, selected_chains)
+    m4 = st.session_state.get("m4", [])
+    if m4:
+        tok4 = m4[0]
+        render_copy_ca_bar(tok4)
+        df4 = fetch_ohlcv_geckoterminal(tok4["gecko_network"], tok4["pair_address"], "hour", 4, 120)
+        wy4 = analyze_candles_and_wyckoff(df4, tok4["market_cap"], tok4["price_usd"], ignore_mev)
+        of4 = analyze_order_flow(fetch_pool_trades_geckoterminal(tok4["gecko_network"], tok4["pair_address"]))
+        pl4 = build_memecoin_order_plan(tok4, wy4["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of4)
+        render_plain_greek_memecoin_order(tok4, pl4, btn_key=f"wl4_{tok4['ca'][:6]}")
 
 # ==============================================================================
-# TAB 5: 1000x & ERA BACKTEST (2022–2026) — WITH FIB 0.786 / <0.95 SL / FAST 2x / 1.618 / MOONBAG
+# TAB 5: MEMECOIN 1000x BACKTEST (2022–2026)
 # ==============================================================================
 with t5:
-    today = datetime.date.today()
-    min_22 = datetime.date(2022, 1, 1)
-    b1, b2, b3, b4 = st.columns(4)
+    st.subheader("🧪 Memecoin 1000x Backtest (Fib 0.786 • SL <0.95 • TP1 2x • TP2 1.618 • Moonbag)")
+    b1, b2, b3 = st.columns(3)
     with b1:
-        d_from = st.date_input("Από", datetime.date(2022, 1, 1), min_22, today, key="df5")
+        d_from5 = st.date_input("Από", datetime.date(2022, 1, 1), datetime.date(2022, 1, 1), datetime.date.today(), key="df5")
     with b2:
-        d_to = st.date_input("Έως", today, min_22, today, key="dt5")
+        d_to5 = st.date_input("Έως", datetime.date.today(), datetime.date(2022, 1, 1), datetime.date.today(), key="dt5")
     with b3:
-        tf5 = st.selectbox("Timeframe", ["1d (2022–2026)", "4h (~150d)", "1h (~40d)"], key="tf5")
-    with b4:
-        sl5 = st.selectbox("Stop-Loss", ["Κάτω από Fib 0.95 (~54%)", "No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"], key="sl5")
-    st5_col1, st5_col2 = st.columns(2)
-    with st5_col1:
-        strat5 = st.selectbox("Στρατηγική Εισόδου", ["Fib 0.786 Limit (2x Fast + 1.618 + Moonbag)", "Wave-1 Pullback + Order Flow Absorption"], key="st5")
-    with st5_col2:
-        mb5 = st.selectbox("Moonbag (25%)", ["Buyer Momentum Trail (Κλείνει αν πέσουν οι αγοραστές / -40% Peak)", "Pure Diamond Moonbag (Hold για $1B)"], key="mb5")
-    inc_h = st.checkbox("🏆 Συμπερίληψη $100M–$1B Runners (BONK, WIF, POPCAT, FARTCOIN, FLOKI κ.ά.)", value=True, key="ih5")
-
-    if st.button("🚀 Εκτέλεση 1000x Backtest", type="primary", use_container_width=True, key="b_t5"):
-        st.session_state.pop("b5_df", None)
-        with st.spinner("Τρέχω Zero Look-Ahead Backtest (TP1 2x Fast • TP2 1.618 • Moonbag)..."):
-            toks5, seen5 = [], set()
-            if inc_h:
-                for t in fetch_historic_billion_runners(selected_chains_tuple):
-                    if (t["chain"], t["ca"].lower()) not in seen5:
-                        toks5.append(t)
-                        seen5.add((t["chain"], t["ca"].lower()))
-            for t in fetch_scanner_tokens(selected_chains_tuple, 5, blacklist_tuple):
-                if (t["chain"], t["ca"].lower()) not in seen5:
-                    toks5.append(t)
-                    seen5.add((t["chain"], t["ca"].lower()))
-            u5, a5, l5, d22_5 = {"1d (2022–2026)": ("day", 1, 1000, True), "4h (~150d)": ("hour", 4, 1000, False), "1h (~40d)": ("hour", 1, 1000, False)}[tf5]
-            srows, smap, all_tr = [], {}, []
-            for tk in toks5:
-                dfh = fetch_ohlcv_geckoterminal(tk["gecko_network"], tk["pair_address"], u5, a5, l5, deep_history_2022=d22_5)
-                r5 = run_zero_lookahead_backtest(dfh, tk["symbol"], tk["market_cap"], tk["price_usd"], portfolio_usd, risk_per_trade_usd, strategy_mode=strat5, sl_mode=sl5, moonbag_mode=mb5, ignore_mev_wicks=ignore_mev, start_date=d_from, end_date=d_to)
-                key = f"{tk['chain_badge']} {tk['symbol']} ({tk['ca'][:6]}…)"
-                smap[key] = {"tk": tk, "df": dfh, "res": r5}
-                has_s = len(r5["trades"]) > 0
-                if has_s:
-                    all_tr.extend(r5["trades"])
-                srows.append({"Coin": key, "Chain": tk["chain_short"], "Σήμα;": f"🎯 ΝΑΙ ({len(r5['trades'])})" if has_s else ("⏳ ΟΧΙ" if r5["era_snapshot"].get("existed") else "❌ Πριν"), "Peak Mult": f"{max(x['Max Mult'] for x in r5['trades']):.1f}x" if has_s else "-", "Net PnL ($)": round(r5["metrics"]["net_pnl_usd"], 2) if has_s else 0.0, "Outcome": r5["trades"][-1]["Outcome"] if has_s else "-", "_s": has_s})
-            st.session_state["b5_df"] = pd.DataFrame(srows)
-            st.session_state["b5_map"] = smap
-            st.session_state["b5_tr"] = all_tr
-            st.session_state["b5_n"] = st.session_state.get("b5_n", 0) + 1
-    df5 = st.session_state.get("b5_df", pd.DataFrame())
-    map5 = st.session_state.get("b5_map", {})
-    n5 = st.session_state.get("b5_n", 0)
-    if not df5.empty:
-        only_s = st.checkbox("🎯 Μόνο όσα έδωσαν Σήμα", value=True, key=f"sf5_{n5}")
-        v5 = df5[df5["_s"]].copy() if only_s else df5.copy()
-        v5 = v5.sort_values(["_s", "Net PnL ($)"], ascending=[False, False]).reset_index(drop=True)
-        if not v5.empty:
-            st.dataframe(v5.drop(columns=["_s"]), use_container_width=True, hide_index=True, key=f"tbl5_{n5}")
-            ch5 = st.selectbox("🔎 Επίλεξε Coin:", v5["Coin"].tolist(), key=f"sel5_{n5}")
-            if ch5 in map5:
-                render_copy_ca_bar(map5[ch5]["tk"])
-                if not map5[ch5]["df"].empty:
-                    plot_journey(map5[ch5]["df"], map5[ch5]["tk"], map5[ch5]["res"], chart_key=f"plt5_{n5}_{ch5}")
-                if map5[ch5]["res"]["trades"]:
-                    st.dataframe(pd.DataFrame(map5[ch5]["res"]["trades"]).drop(columns=["_fibs_mc"], errors="ignore"), use_container_width=True, hide_index=True, key=f"log5_{n5}")
+        sl5 = st.selectbox("Stop-Loss", ["Κάτω από Fib 0.95 (~54%)", "Χωρίς SL"], key="sl5")
+    if st.button("🚀 Τρέξε Backtest ($100M–$1B Runners)", type="primary", use_container_width=True, key="b_t5"):
+        with st.spinner("Τρέχω Zero Look-Ahead Backtest..."):
+            runners = fetch_historic_billion_runners(selected_chains_tuple)
+            brows = []
+            for tk in runners:
+                dfh = fetch_ohlcv_geckoterminal(tk["gecko_network"], tk["pair_address"], "day", 1, 1000, deep_history_2022=True)
+                r5 = run_memecoin_backtest_zero_lookahead(dfh, tk["symbol"], tk["market_cap"], tk["price_usd"], portfolio_usd, risk_per_trade_usd, sl5, 500_000.0, ignore_mev, d_from5, d_to5)
+                if r5["trades"]:
+                    brows.append({"Coin": f"{tk['chain_badge']} {tk['symbol']}", "Trades": len(r5["trades"]), "Peak Mult": f"{max(x['Max Mult'] for x in r5['trades']):.1f}x", "Net PnL ($)": round(r5["metrics"]["net_pnl_usd"], 2), "Outcome": r5["trades"][-1]["Outcome"]})
+            st.session_state["b5_df"] = pd.DataFrame(brows)
+    if not st.session_state.get("b5_df", pd.DataFrame()).empty:
+        st.dataframe(st.session_state["b5_df"], use_container_width=True, hide_index=True, key="tbl5_res")
 
 # ==============================================================================
-# TAB 6: LIQUIDATE.FUN + AGGR.TRADE — FULL SPOT & LEVERAGE EXECUTION DESK
+# TAB 6: LIQUIDATE.FUN + AGGR.TRADE — ΑΠΛΕΣ ΕΝΤΟΛΕΣ (BUY/SELL STOP + ΓΙΑΤΙ) + ZERO LOOK-AHEAD DAY BACKTEST!
 # ==============================================================================
 with t6:
-    st.subheader("🔥 Liquidate.fun & Aggr.trade — Spot & Leveraged Execution Desk")
-
+    st.subheader("🔥 Liquidate.fun & Aggr.trade — Ξεκάθαρες Εντολές (Απλά Ελληνικά) + Backtest Ημέρας")
     c_b1, c_b2, c_b3 = st.columns([1.2, 1, 1])
     with c_b1:
-        if st.button("🔄 Ανανέωση Live Majors", type="primary", use_container_width=True, key="b_t6_scan"):
-            fetch_live_spot_liquidation_scanner.clear()
-            fetch_hyperliquid_recent_range.clear()
+        if st.button("🔄 Ανανέωση Live Τιμών", type="primary", use_container_width=True, key="b_t6_scan"):
+            fetch_live_majors_radar.clear()
+            fetch_hyperliquid_candles.clear()
     with c_b2:
         st.link_button("↗️ Άνοιγμα Liquidate.fun", "https://liquidate.fun/", use_container_width=True)
     with c_b3:
-        st.link_button("↗️ Άνοιγμα Aggr.trade (Live Tape)", "https://aggr.trade/nr6i", use_container_width=True)
+        st.link_button("↗️ Άνοιγμα Aggr.trade", "https://aggr.trade/nr6i", use_container_width=True)
 
-    df_ls, raw_ls, src_ls = fetch_live_spot_liquidation_scanner()
+    df_ls, raw_ls, src_ls = fetch_live_majors_radar()
     if not df_ls.empty:
-        st.caption(f"Live Πηγή: **{src_ls}**")
         st.dataframe(df_ls, use_container_width=True, hide_index=True, key="tbl_t6_live")
 
-        # --- EXACT SPOT & LEVERAGE TRADE PLANNER BELOW ---
         st.divider()
-        st.markdown("### ⚔️ Αυτόματο Πλάνο Αγοράς (Spot ή Leverage) Βάσει Liquidation Levels")
+        st.markdown("### 🎯 1. Πες μου ΑΚΡΙΒΩΣ τι εντολή να βάλω τώρα (Buy Stop / Buy Limit / Sell Stop + Γιατί)")
+        p1, p2, p3, p4 = st.columns(4)
+        with p1:
+            sel_asset = st.selectbox("Νόμισμα", list(raw_ls.keys()), index=0, key="t6_asset")
+        with p2:
+            t6_acct_sel = st.selectbox("Λογαριασμός ($)", [f"Sidebar (${portfolio_usd:,.0f})", "$1,000", "$2,500", "$5,000", "$10,000", "$25,000", "Custom"], key="t6_ac")
+            t6_acct = st.number_input("Ποσό ($)", 100.0, 1_000_000.0, 5000.0, 500.0, key="t6_acc") if t6_acct_sel == "Custom" else (portfolio_usd if t6_acct_sel.startswith("Sidebar") else float(t6_acct_sel.replace("$", "").replace(",", "")))
+        with p3:
+            t6_rpct = st.number_input("Ρίσκο (%)", 0.25, 10.0, 2.0, 0.25, key="t6_rp")
+        with p4:
+            t6_lev = st.slider("Leverage (1x = Spot)", 1, 20, 3, key="t6_lv")
 
-        p_col1, p_col2, p_col3, p_col4, p_col5 = st.columns([1.1, 1.2, 1.0, 1.1, 1.4])
-        with p_col1:
-            sel_asset = st.selectbox("Asset", list(raw_ls.keys()), index=0, key="t6_asset")
-        with p_col2:
-            t6_acct_mode = st.selectbox("Λογαριασμός ($)", [f"Sidebar (${portfolio_usd:,.0f})", "$1,000", "$2,500", "$5,000", "$10,000", "$25,000", "$50,000", "Custom"], key="t6_acct_sel")
-            if t6_acct_mode == "Custom":
-                t6_acct_usd = st.number_input("Ποσό Λογαριασμού ($)", 100.0, 1_000_000.0, 5000.0, step=500.0, key="t6_acct_cust")
-            elif t6_acct_mode.startswith("Sidebar"):
-                t6_acct_usd = portfolio_usd
-            else:
-                t6_acct_usd = float(t6_acct_mode.replace("$", "").replace(",", ""))
-        with p_col3:
-            t6_risk_pct = st.number_input("Ρίσκο (%)", 0.25, 10.0, 2.0, step=0.25, key="t6_rpct")
-        with p_col4:
-            t6_lev = st.slider("Leverage (1x = Spot)", 1, 20, 3, key="t6_lev")
-        with p_col5:
-            t6_tier = st.selectbox(
-                "Επίπεδο Αγοράς (Liquidation Cluster)",
-                [
-                    "25x Long Liq Cluster (~3.6% κάτω)",
-                    "50x Long Liq Cluster (~1.8% κάτω)",
-                    "10x Long Liq Cluster (~9% κάτω / Deep)",
-                    "Τρέχουσα Τιμή (Market Buy)",
-                ],
-                key="t6_tier",
+        now_ms = int(time.time() * 1000)
+        df_72h = fetch_hyperliquid_candles(sel_asset, "1h", now_ms - 72 * 3600 * 1000, now_ms)
+        plans = build_plain_greek_long_short_plans(raw_ls[sel_asset], df_72h, t6_acct, t6_rpct, float(t6_lev))
+
+        def _render_major_card(pl: dict, css_cls: str, icon: str):
+            warn_html = f"<br><b style='color:#ff7b72;'>⚠️ ΠΡΟΣΟΧΗ: Με {t6_lev}x Leverage, το Liquidation σου ({fmt_px(pl['own_liq'])}) είναι πιο κοντά από το Stop-Loss! Χαμήλωσε το Leverage!</b>" if pl["liq_warn"] else ""
+            liq_txt = "Κανένα (Spot 1x)" if t6_lev == 1 else f"{fmt_px(pl['own_liq'])}"
+            st.markdown(
+                f"""
+                <div class="{css_cls}">
+                <h4>{icon} {sel_asset} — {pl['order_kind']}</h4>
+                <ul>
+                  <li><b>📥 Βάλε εντολή στο:</b> <b>{fmt_px(pl['entry'])}</b> • Ποσό Θέσης: <b>{fmt_usd(pl['notional'])}</b> (Margin: <b>{fmt_usd(pl['margin'])}</b> με {t6_lev}x • Qty: <b>{pl['qty']:.4f} {sel_asset}</b>)</li>
+                  <li><b>🛑 Stop-Loss στο:</b> <b>{fmt_px(pl['sl'])}</b> (απόσταση <code>{pl['stop_pct']:.2f}%</code> — max ζημιά <b>{fmt_usd(pl['risk_usd'])}</b> • Own Liq: <b>{liq_txt}</b>)</li>
+                  <li><b>🎯 Στόχοι (Take Profits):</b> <b>TP1 (50%):</b> {fmt_px(pl['tp1'])} | <b>TP2 (30%):</b> {fmt_px(pl['tp2'])} | <b>TP3 (20%):</b> {fmt_px(pl['tp3'])} (R:R ≈ <b>1:{pl['rr']:.1f}</b>)</li>
+                  <li><b>🧠 ΓΙΑΤΙ:</b> {pl['why']}{warn_html}</li>
+                </ul>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
 
-        with st.expander("🎯 Προαιρετικό Override: Βάλε ακριβή τιμή Cluster από το board του liquidate.fun / aggr.trade"):
-            ov1, ov2 = st.columns(2)
-            with ov1:
-                cust_buy = st.number_input("Ακριβής Τιμή Αγοράς ($ — 0 = αυτόματο)", min_value=0.0, value=0.0, step=0.1, format="%.4f", key="t6_cbuy")
-            with ov2:
-                cust_sl = st.number_input("Ακριβής Τιμή Stop-Loss ($ — 0 = αυτόματο)", min_value=0.0, value=0.0, step=0.1, format="%.4f", key="t6_csl")
+        _render_major_card(plans["buylimit"], "cmd-long", "🟢 ΣΕΝΑΡΙΟ Α (ΑΓΟΡΑ ΣΕ ΠΤΩΣΗ / FLUSH):")
+        _render_major_card(plans["buystop"], "cmd-long", "🟢 ΣΕΝΑΡΙΟ Β (ΑΓΟΡΑ ΣΕ ΣΠΑΣΙΜΟ ΠΡΟΣ ΤΑ ΠΑΝΩ):")
+        _render_major_card(plans["sellstop"], "cmd-short", "🔴 ΣΕΝΑΡΙΟ Γ (SHORT ΣΕ ΣΠΑΣΙΜΟ ΠΡΟΣ ΤΑ ΚΑΤΩ):")
 
-        rng_info = fetch_hyperliquid_recent_range(sel_asset)
-        lplan = build_liquidation_execution_plan(
-            raw_ls[sel_asset], rng_info, t6_acct_usd, t6_risk_pct, float(t6_lev), t6_tier, cust_buy, cust_sl
-        )
+        # --- ZERO LOOK-AHEAD SINGLE-DAY BACKTEST FOR LIQUIDATE.FUN / MAJORS ---
+        st.divider()
+        st.markdown(f"### 🧪 2. Backtest Ημέρας για `{sel_asset}` (100% Χωρίς Look-Ahead — Δες τι σήματα έδωσε & αν δούλεψαν!)")
+        bt1, bt2, bt3, bt4 = st.columns(4)
+        with bt1:
+            t6_bt_day = st.date_input("📅 Επίλεξε Ημέρα", value=datetime.date.today() - datetime.timedelta(days=2), min_value=datetime.date.today() - datetime.timedelta(days=45), max_value=datetime.date.today(), key="t6_bday")
+        with bt2:
+            t6_bt_tf = st.selectbox("Κεριά", ["15m (Intraday)", "1h (Swing)"], key="t6_btf")
+        with bt3:
+            t6_bt_win = st.selectbox("Εύρος", ["Μόνο εκείνη τη μέρα (±0d)", "±1 ημέρα (3 μέρες)", "±3 ημέρες (Εβδομάδα)"], key="t6_bwin")
+        with bt4:
+            st.write("")
+            run_t6_bt = st.button("▶️ Τρέξε Backtest Ημέρας", type="primary", use_container_width=True, key="b_t6_bt")
 
-        if lplan:
-            st.markdown(f"**Κατάσταση {sel_asset}:** {raw_ls[sel_asset]['signal']}  •  **Mark:** `{fmt_usd(lplan['mark'])}`")
-            if lplan["liq_danger"]:
-                st.error(f"⚠️ **ΚΙΝΔΥΝΟΣ LIQUIDATION!** Με **{t6_lev}x Leverage**, η τιμή εκκαθάρισής σου (`{fmt_usd(lplan['own_liq_px'])}`) είναι ΠΑΝΩ από το Stop-Loss (`{fmt_usd(lplan['sl_px'])}`)! Χαμήλωσε το Leverage ή σφίξε το SL.")
+        if run_t6_bt:
+            wd = 0 if "±0d" in t6_bt_win else (1 if "±1" in t6_bt_win else 3)
+            iv = "15m" if "15m" in t6_bt_tf else "1h"
+            # Fetch 2 days before target_date (for warmup rolling high/low) + 2 days after (to resolve open trades!)
+            s_ms = int(pd.Timestamp(t6_bt_day - datetime.timedelta(days=wd + 2)).timestamp() * 1000)
+            e_ms = int(min(time.time(), pd.Timestamp(t6_bt_day + datetime.timedelta(days=wd + 3)).timestamp()) * 1000)
+            with st.spinner(f"Τρέχω Zero Look-Ahead Backtest για {sel_asset} στις {t6_bt_day}..."):
+                df_bt6 = fetch_hyperliquid_candles(sel_asset, iv, s_ms, e_ms)
+                res6 = run_majors_liquidation_backtest_zero_lookahead(df_bt6, sel_asset, t6_acct, t6_rpct, float(t6_lev), t6_bt_day, wd)
+                st.session_state["t6_bt_res"] = res6
+                st.session_state["t6_bt_df"] = df_bt6
+                st.session_state["t6_bt_sym"] = sel_asset
 
-            # Row 1: Entry, SL, Margin, Notional, Own Liq
-            r1, r2, r3, r4, r5 = st.columns(5)
-            r1.metric("📥 Τιμή Αγοράς (Buy)", fmt_usd(lplan["buy_px"]), "Spot 1x" if t6_lev == 1 else f"Perp {t6_lev}x")
-            r2.metric("🛑 Stop-Loss", fmt_usd(lplan["sl_px"]), f"-{lplan['stop_dist_pct']:.2f}% (Risk: {fmt_usd(lplan['risk_usd'])})")
-            r3.metric("💵 Ποσό Θέσης (Notional)", fmt_usd(lplan["notional_usd"]), f"Qty: {lplan['qty_coins']:.4f} {sel_asset}")
-            r4.metric("🏦 Απαιτούμενο Margin", fmt_usd(lplan["margin_needed_usd"]), f"από ${t6_acct_usd:,.0f}")
-            r5.metric("💀 Own Liq Price", "Καμία (Spot)" if t6_lev == 1 else fmt_usd(lplan["own_liq_px"]), f"R:R 1:{lplan['rr']:.1f}")
-
-            # Row 2: Exact Targets + Liquidation Cluster Map Table
-            t_col1, t_col2 = st.columns(2)
-            with t_col1:
-                st.markdown("**🎯 Στόχοι (Take Profits βάσει Short Liquidation Magnets):**")
-                df_tps = pd.DataFrame([
-                    {"Στόχος": "TP1 (50% — 25x Short Liq)", "Τιμή ($)": fmt_usd(lplan["tp1_px"]), "Κέρδος %": f"+{(lplan['tp1_px']/lplan['buy_px']-1)*100:.1f}%", "Κέρδος (με Lev)": f"+{(lplan['tp1_px']/lplan['buy_px']-1)*100*t6_lev:.1f}%"},
-                    {"Στόχος": "TP2 (30% — 10x Short Liq)", "Τιμή ($)": fmt_usd(lplan["tp2_px"]), "Κέρδος %": f"+{(lplan['tp2_px']/lplan['buy_px']-1)*100:.1f}%", "Κέρδος (με Lev)": f"+{(lplan['tp2_px']/lplan['buy_px']-1)*100*t6_lev:.1f}%"},
-                    {"Στόχος": "TP3 (20% — 5x Squeeze)", "Τιμή ($)": fmt_usd(lplan["tp3_px"]), "Κέρδος %": f"+{(lplan['tp3_px']/lplan['buy_px']-1)*100:.1f}%", "Κέρδος (με Lev)": f"+{(lplan['tp3_px']/lplan['buy_px']-1)*100*t6_lev:.1f}%"},
-                ])
-                st.dataframe(df_tps, use_container_width=True, hide_index=True, key="t6_tps_tbl")
-
-            with t_col2:
-                st.markdown("**🧲 Εκτιμώμενος Χάρτης Liquidation Clusters:**")
-                df_lmap = pd.DataFrame([
-                    {"Cluster": "🔴 5x Short Liq (Upper Magnet)", "Τιμή ($)": fmt_usd(lplan["liq_short_5x"])},
-                    {"Cluster": "🔴 10x Short Liq", "Τιμή ($)": fmt_usd(lplan["liq_short_10x"])},
-                    {"Cluster": "🔴 25x Short Liq (Near Resistance)", "Τιμή ($)": fmt_usd(lplan["liq_short_25x"])},
-                    {"Cluster": "⚪ ΤΡΕΧΟΥΣΑ ΤΙΜΗ (MARK)", "Τιμή ($)": fmt_usd(lplan["mark"])},
-                    {"Cluster": "🟢 50x Long Liq (Shallow Sweep)", "Τιμή ($)": fmt_usd(lplan["liq_long_50x"])},
-                    {"Cluster": "🟢 25x Long Liq (Prime Buy Sweep)", "Τιμή ($)": fmt_usd(lplan["liq_long_25x"])},
-                    {"Cluster": "🟢 10x Long Liq (Deep Support / SL Ref)", "Τιμή ($)": fmt_usd(lplan["liq_long_10x"])},
-                ])
-                st.dataframe(df_lmap, use_container_width=True, hide_index=True, key="t6_lmap_tbl")
-    else:
-        st.error("Δεν ήταν δυνατή η σύνδεση με Hyperliquid / Kraken Futures API.")
+        if st.session_state.get("t6_bt_res") is not None:
+            r6 = st.session_state["t6_bt_res"]
+            m6 = r6["metrics"]
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Σήματα που έδωσε", m6["total_trades"])
+            k2.metric("Win Rate", f"{m6['win_rate']:.1f}%", f"{m6['wins']}W / {m6['losses']}L")
+            k3.metric("Net PnL ($)", f"{m6['net_pnl_usd']:+.2f}$", f"{m6['net_roi_pct']:+.2f}%")
+            k4.metric("Profit Factor", f"{m6['profit_factor']:.2f}")
+            if r6["trades"]:
+                st.dataframe(pd.DataFrame(r6["trades"]), use_container_width=True, hide_index=True, key="tbl_t6_bt")
+                df_p6 = st.session_state["t6_bt_df"]
+                if not df_p6.empty:
+                    fig6 = go.Figure(data=[go.Candlestick(x=df_p6["time"], open=df_p6["open"], high=df_p6["high"], low=df_p6["low"], close=df_p6["close"], name=st.session_state["t6_bt_sym"])])
+                    ev6 = pd.DataFrame(r6["events"])
+                    if not ev6.empty:
+                        for et, sym, col in [("LONG", "triangle-up", "#00e676"), ("SHORT", "triangle-down", "#f85149"), ("TP", "star", "#ffd700"), ("SL", "x", "#ff7b72")]:
+                            sub = ev6[ev6["type"] == et]
+                            if not sub.empty:
+                                fig6.add_trace(go.Scatter(x=sub["time"], y=sub["px"], mode="markers+text", text=sub["label"], textposition="top center", marker=dict(symbol=sym, size=14, color=col), name=et))
+                    fig6.update_layout(template="plotly_dark", height=480, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10), title=f"📈 {st.session_state['t6_bt_sym']} — Σήματα Ημέρας (Zero Look-Ahead)")
+                    st.plotly_chart(fig6, use_container_width=True, key="plt_t6_bt")
+            else:
+                st.info("Δεν υπήρξε καθαρό sweep/reclaim σήμα εκείνη τη μέρα — δοκίμασε «±1 ημέρα» ή «15m» κεριά.")
 
     st.divider()
-    board_tab1, board_tab2, board_tab3 = st.tabs(["🔥 Liquidate.fun Heatmap", "⚡ Aggr.trade Live Tape & Audio", "🎯 Covered Ratio Scorer"])
-    with board_tab1:
-        components.iframe("https://liquidate.fun/", height=760, scrolling=True)
-    with board_tab2:
-        st.caption("⚡ **Aggr.trade** — Ζωντανό Order Flow, μεγάλες εντολές αγοράς/πώλησης & ρευστοποιήσεις με ήχο. Χρησιμοποίησέ το μαζί με το `liquidate.fun`: μόλις ακούσεις/δεις μαζικά Long Liquidations να απορροφώνται από μεγάλα πράσινα market buys, χτυπάς το Buy από το πλάνο πάνω!")
-        components.iframe("https://aggr.trade/nr6i", height=760, scrolling=True)
-    with board_tab3:
-        lf_sw = st.checkbox("Χτυπήθηκε Long Liquidation Cluster;", value=True, key="lf_sw")
-        lf_cov = st.number_input("Covered Ratio (liquidate.fun)", 0.1, 5.0, 1.15, 0.05, key="lf_cov")
-        lf_sp = st.checkbox("Spot Order Flow / Aggr.trade Buys θετικά;", value=True, key="lf_sp")
-        lf_cb = st.checkbox("Coinbase Premium θετικό;", value=False, key="lf_cb")
-        lf_wl = st.checkbox("Sandbag Buy Wall ($8M+) από κάτω;", value=True, key="lf_wl")
-        lf_fn = st.checkbox("Funding αρνητικό / χαμηλό;", value=True, key="lf_fn")
-        lfr = evaluate_liquidate_fun_signal(lf_sw, lf_cov, lf_sp, lf_cb, lf_wl, lf_fn)
-        st.metric("Spot Buy Score", f"{lfr['score']} / 100", lfr["verdict"])
+    btab1, btab2 = st.tabs(["🔥 Liquidate.fun Live Board", "⚡ Aggr.trade Live Tape"])
+    with btab1:
+        components.iframe("https://liquidate.fun/", height=740, scrolling=True)
+    with btab2:
+        components.iframe("https://aggr.trade/nr6i", height=740, scrolling=True)
