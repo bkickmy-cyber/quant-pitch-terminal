@@ -21,9 +21,16 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-st.markdown("<style>.stApp { background-color: #0b0e14; color: #e6edf3; }</style>", unsafe_allow_html=True)
+st.markdown(
+    """
+    <style>
+    .stApp { background-color: #0b0e14; color: #e6edf3; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleSingleFileTerminal/11.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleTerminal/12.0)"}
 
 CHAINS = {
     "Solana": {
@@ -57,25 +64,31 @@ CHAINS = {
 
 DEXSCREENER_TO_CHAIN_NAME = {v["dexscreener_id"]: k for k, v in CHAINS.items()}
 
+# Wrapped majors, LSTs, and stablecoins that should NEVER pollute memecoin scanners
+EXCLUDED_BASE_SYMBOLS = {
+    "SOL", "WSOL", "USDC", "USDT", "USD1", "USDS", "DAI", "BUSD", "FDUSD", "PYUSD", "TUSD",
+    "WBNB", "BNB", "WETH", "ETH", "WBTC", "BTC", "CBBTC", "TBTC", "JLP", "MSOL", "JITOSOL",
+    "BNSOL", "BSOL", "INF", "JUPSOL", "STETH", "WSTETH", "CAKE", "XRP", "ADA", "TRX",
+}
+
 HISTORIC_RUNNERS = {
     "Solana": [
-        "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-        "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
-        "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",
-        "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump",
-        "2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump",
-        "63LfDmNb3MQ8mw9MtZ2To9bEA2M71kZUUGq5tiJxcqj9",
-        "ED5nyyWEzpPPiWimP8vYm7sD7TD3LAt3Q3gRTWHzPJBY",
-        "CzLSujWBLFsSjncfkh59rUFqvafWcY5tzedWJSuypump",
-        "2zMMhcVQEXDtdEjfvsFS7S7D5oUodfJHE8vd1gnBouau",
-        "J3NKxxXZcnNiMjKw9hYb2K4LUxgwB6t1FtPtQVsv3KFr",
-        "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+        "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",  # BONK
+        "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",  # WIF
+        "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr",  # POPCAT
+        "9BB6NFEcjBCtnNLFko2FqVQBq8HHM13kCyYcdQbgpump",  # FARTCOIN
+        "2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump",  # PNUT
+        "63LfDmNb3MQ8mw9MtZ2To9bEA2M71kZUUGq5tiJxcqj9",  # GIGA
+        "ED5nyyWEzpPPiWimP8vYm7sD7TD3LAt3Q3gRTWHzPJBY",  # MOODENG
+        "CzLSujWBLFsSjncfkh59rUFqvafWcY5tzedWJSuypump",  # GOAT
+        "2zMMhcVQEXDtdEjfvsFS7S7D5oUodfJHE8vd1gnBouau",  # PENGU
+        "J3NKxxXZcnNiMjKw9hYb2K4LUxgwB6t1FtPtQVsv3KFr",  # SPX
+        "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",  # USELESS
     ],
     "Binance (BSC)": [
-        "0x0e09fabb73bd3ade0a17ecc321fd13a19e81ce82",
-        "0xfb5b838b6cfeedc2873ab27866079ac55363d37e",
-        "0xc748673057861a797275cd8a068abb95a902e8de",
-        "0x0df0587216a4a1bb7d5082fdc491d93d2dd4b413",
+        "0xfb5b838b6cfeedc2873ab27866079ac55363d37e",  # FLOKI
+        "0xc748673057861a797275cd8a068abb95a902e8de",  # BABYDOGE
+        "0x0df0587216a4a1bb7d5082fdc491d93d2dd4b413",  # CHEEMS
     ],
     "Robinhood Chain": [],
 }
@@ -85,6 +98,7 @@ _LAST_GECKO_REQ_TS = 0.0
 
 
 def _gecko_get(url: str, timeout: int = 12) -> dict | None:
+    """Rate-limit safe GET for GeckoTerminal (prevents HTTP 429)."""
     global _LAST_GECKO_REQ_TS
     for attempt in range(3):
         elapsed = time.time() - _LAST_GECKO_REQ_TS
@@ -124,7 +138,7 @@ def get_native_prices_usd() -> dict:
     return defaults
 
 
-def _normalize_dexscreener_pair(p: dict) -> dict | None:
+def _normalize_dexscreener_pair(p: dict, earliest_created_ms: int | None = None) -> dict | None:
     cid = p.get("chainId", "")
     chain_name = DEXSCREENER_TO_CHAIN_NAME.get(cid)
     if not chain_name:
@@ -135,8 +149,10 @@ def _normalize_dexscreener_pair(p: dict) -> dict | None:
         return None
     liq = float(p.get("liquidity", {}).get("usd", 0) or 0)
     mc = float(p.get("marketCap") or p.get("fdv") or 0)
-    created_ms = p.get("pairCreatedAt")
-    age_days = ((time.time() * 1000 - created_ms) / 86_400_000) if created_ms else 99.0
+    # CRITICAL: Use earliest pairCreatedAt across ALL pools of this token so old coins
+    # with a newly-opened LP pool NEVER disguise themselves as "1 hour old"!
+    created_ms = earliest_created_ms or p.get("pairCreatedAt")
+    age_days = ((time.time() * 1000 - created_ms) / 86_400_000) if created_ms else 999.0
     tx24 = p.get("txns", {}).get("h24", {})
     return {
         "chain": chain_name,
@@ -146,12 +162,13 @@ def _normalize_dexscreener_pair(p: dict) -> dict | None:
         "dexscreener_id": cid,
         "ca": ca,
         "pair_address": p.get("pairAddress", ""),
-        "symbol": p.get("baseToken", {}).get("symbol", "UNKNOWN"),
-        "name": p.get("baseToken", {}).get("name", "Unknown"),
+        "symbol": str(p.get("baseToken", {}).get("symbol") or "UNKNOWN").strip(),
+        "name": str(p.get("baseToken", {}).get("name") or "Unknown").strip(),
         "price_usd": float(p.get("priceUsd") or 0),
         "market_cap": mc,
         "liquidity_usd": liq,
         "vol_24h": float(p.get("volume", {}).get("h24") or 0),
+        "vol_1h": float(p.get("volume", {}).get("h1") or 0),
         "chg_24h": float(p.get("priceChange", {}).get("h24") or 0),
         "buys_24h": int(tx24.get("buys") or 0),
         "sells_24h": int(tx24.get("sells") or 0),
@@ -163,7 +180,29 @@ def _normalize_dexscreener_pair(p: dict) -> dict | None:
     }
 
 
+def _dedupe_and_clean_tokens(tok_list: list[dict], blacklist_symbols: set[str] | None = None) -> list[dict]:
+    """Deduplicates by (chain, CA) and (chain, symbol), and removes stables/wrapped/blacklisted symbols."""
+    bl = EXCLUDED_BASE_SYMBOLS | {s.strip().upper() for s in (blacklist_symbols or set()) if s.strip()}
+    seen_ca = set()
+    seen_sym = set()
+    clean = []
+    for t in tok_list:
+        ca_l = str(t.get("ca", "")).lower()
+        sym_u = str(t.get("symbol", "")).strip().upper()
+        chain = t.get("chain", "")
+        if not ca_l or sym_u in bl:
+            continue
+        if (chain, ca_l) in seen_ca or (sym_u and (chain, sym_u) in seen_sym):
+            continue
+        seen_ca.add((chain, ca_l))
+        if sym_u:
+            seen_sym.add((chain, sym_u))
+        clean.append(t)
+    return clean
+
+
 def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -> list[dict]:
+    """Batch-fetch from DexScreener while computing TRUE token age = earliest pool across all pairs of that CA."""
     if not addresses or chain_name not in CHAINS:
         return []
     cid = CHAINS[chain_name]["dexscreener_id"]
@@ -184,16 +223,33 @@ def fetch_tokens_by_chain_and_addresses(chain_name: str, addresses: list[str]) -
                         break
             except Exception:
                 continue
+
+        # Pass 1: find earliest pairCreatedAt for each CA across all pools
+        earliest_by_ca: dict[str, int] = {}
+        for p in pairs:
+            if p.get("chainId") != cid:
+                continue
+            ca = p.get("baseToken", {}).get("address")
+            c_ms = p.get("pairCreatedAt")
+            if ca and c_ms:
+                k = ca.lower()
+                if k not in earliest_by_ca or c_ms < earliest_by_ca[k]:
+                    earliest_by_ca[k] = int(c_ms)
+
+        # Pass 2: pick highest liquidity pair per CA, stamped with true earliest age
         best_by_ca = {}
         for p in pairs:
             if p.get("chainId") != cid:
                 continue
-            norm = _normalize_dexscreener_pair(p)
+            ca = p.get("baseToken", {}).get("address")
+            if not ca:
+                continue
+            norm = _normalize_dexscreener_pair(p, earliest_created_ms=earliest_by_ca.get(ca.lower()))
             if not norm:
                 continue
-            ca_key = norm["ca"].lower()
-            if ca_key not in best_by_ca or norm["liquidity_usd"] > best_by_ca[ca_key]["liquidity_usd"]:
-                best_by_ca[ca_key] = norm
+            k = norm["ca"].lower()
+            if k not in best_by_ca or norm["liquidity_usd"] > best_by_ca[k]["liquidity_usd"]:
+                best_by_ca[k] = norm
         results.extend(best_by_ca.values())
     return results
 
@@ -208,20 +264,25 @@ def fetch_historic_billion_runners(selected_chains: tuple[str, ...]) -> list[dic
     return out
 
 
-@st.cache_data(ttl=120, show_spinner=False)
-def fetch_multi_chain_trending_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 8) -> list[dict]:
+@st.cache_data(ttl=90, show_spinner=False)
+def fetch_scanner_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 12, blacklist: tuple[str, ...] = ()) -> list[dict]:
+    """
+    Tab 1 Live Scanner pool loader:
+    Pulls trending pools (pages 1 & 2) + fresh new_pools + DexScreener boosts.
+    Avoids `sort=h24_volume_usd_desc` which is dominated by 3-year-old $200M+ dinosaurs.
+    """
     all_tokens = []
     boosts_by_cid = {}
-    try:
-        r = requests.get("https://api.dexscreener.com/token-boosts/top/v1", headers=HEADERS, timeout=8)
-        if r.status_code == 200:
-            for item in r.json():
-                cid = item.get("chainId", "")
-                ca = item.get("tokenAddress")
-                if cid and ca:
-                    boosts_by_cid.setdefault(cid, []).append(ca)
-    except Exception:
-        pass
+    for b_url in ["https://api.dexscreener.com/token-boosts/latest/v1", "https://api.dexscreener.com/token-boosts/top/v1"]:
+        try:
+            r = requests.get(b_url, headers=HEADERS, timeout=8)
+            if r.status_code == 200:
+                for item in r.json():
+                    cid, ca = item.get("chainId", ""), item.get("tokenAddress")
+                    if cid and ca:
+                        boosts_by_cid.setdefault(cid, []).append(ca)
+        except Exception:
+            pass
 
     for chain_name in selected_chains:
         cfg = CHAINS.get(chain_name)
@@ -231,7 +292,8 @@ def fetch_multi_chain_trending_tokens(selected_chains: tuple[str, ...], limit_pe
         addresses, seen = [], set()
         for endpoint in [
             f"https://api.geckoterminal.com/api/v2/networks/{net}/trending_pools?page=1",
-            f"https://api.geckoterminal.com/api/v2/networks/{net}/pools?page=1&sort=h24_volume_usd_desc",
+            f"https://api.geckoterminal.com/api/v2/networks/{net}/trending_pools?page=2",
+            f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=1",
         ]:
             payload = _gecko_get(endpoint)
             if payload:
@@ -247,26 +309,33 @@ def fetch_multi_chain_trending_tokens(selected_chains: tuple[str, ...], limit_pe
             if ca.lower() not in seen and ca.lower() != wrapped:
                 seen.add(ca.lower())
                 addresses.append(ca)
-        addresses = addresses[:limit_per_chain]
+
+        addresses = addresses[: max(limit_per_chain * 2, 20)]
         if addresses:
             all_tokens.extend(fetch_tokens_by_chain_and_addresses(chain_name, addresses))
-    return all_tokens
+    return _dedupe_and_clean_tokens(all_tokens, set(blacklist))
 
 
-@st.cache_data(ttl=90, show_spinner=False)
-def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 8) -> list[dict]:
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chain: int = 12, max_age_hours: float = 72.0, blacklist: tuple[str, ...] = ()) -> list[dict]:
+    """
+    STRICT Fresh Early Hunter loader:
+    - Pulls ONLY fresh sources: GeckoTerminal `new_pools` (pages 1, 2, 3) + DexScreener `token-profiles/latest` + `token-boosts/latest`.
+    - NEVER pulls old `trending_pools` or top-volume dinosaur pools!
+    - Enforces TRUE token age (earliest pool created <= max_age_hours) and post-bond liquidity >= $10K.
+    """
     all_tokens = []
     latest_by_cid = {}
-    try:
-        r = requests.get("https://api.dexscreener.com/token-profiles/latest/v1", headers=HEADERS, timeout=8)
-        if r.status_code == 200:
-            for item in r.json():
-                cid = item.get("chainId", "")
-                ca = item.get("tokenAddress")
-                if cid and ca:
-                    latest_by_cid.setdefault(cid, []).append(ca)
-    except Exception:
-        pass
+    for d_url in ["https://api.dexscreener.com/token-profiles/latest/v1", "https://api.dexscreener.com/token-boosts/latest/v1"]:
+        try:
+            r = requests.get(d_url, headers=HEADERS, timeout=8)
+            if r.status_code == 200:
+                for item in r.json():
+                    cid, ca = item.get("chainId", ""), item.get("tokenAddress")
+                    if cid and ca:
+                        latest_by_cid.setdefault(cid, []).append(ca)
+        except Exception:
+            pass
 
     for chain_name in selected_chains:
         cfg = CHAINS.get(chain_name)
@@ -276,7 +345,8 @@ def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chai
         addresses, seen = [], set()
         for endpoint in [
             f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=1",
-            f"https://api.geckoterminal.com/api/v2/networks/{net}/trending_pools?page=1",
+            f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=2",
+            f"https://api.geckoterminal.com/api/v2/networks/{net}/new_pools?page=3",
         ]:
             payload = _gecko_get(endpoint)
             if payload:
@@ -292,13 +362,20 @@ def fetch_early_migrated_tokens(selected_chains: tuple[str, ...], limit_per_chai
             if ca.lower() not in seen and ca.lower() != wrapped:
                 seen.add(ca.lower())
                 addresses.append(ca)
-        addresses = addresses[: limit_per_chain * 2]
+
+        addresses = addresses[:45]
         if addresses:
             fetched = fetch_tokens_by_chain_and_addresses(chain_name, addresses)
-            migrated = [t for t in fetched if t["liquidity_usd"] >= 10_000 and t["market_cap"] >= 25_000]
-            migrated.sort(key=lambda x: x["age_hours"])
-            all_tokens.extend(migrated[:limit_per_chain])
-    return all_tokens
+            # STRICT freshness + post-bond liquidity + cap out giant old coins
+            fresh_migrated = [
+                t for t in fetched
+                if t["age_hours"] <= max_age_hours
+                and t["liquidity_usd"] >= 10_000
+                and 25_000 <= t["market_cap"] <= 25_000_000
+            ]
+            fresh_migrated.sort(key=lambda x: x["age_hours"])
+            all_tokens.extend(fresh_migrated[:limit_per_chain])
+    return _dedupe_and_clean_tokens(all_tokens, set(blacklist))
 
 
 def search_multi_chain_token(query: str, selected_chains: list[str] | None = None) -> list[dict]:
@@ -310,10 +387,18 @@ def search_multi_chain_token(query: str, selected_chains: list[str] | None = Non
         try:
             r = requests.get(f"https://api.dexscreener.com/latest/dex/tokens/{q}", headers=HEADERS, timeout=10)
             if r.status_code == 200:
+                pairs = r.json().get("pairs") or []
+                earliest = {}
+                for p in pairs:
+                    if p.get("chainId") in allowed_cids and p.get("pairCreatedAt"):
+                        k = (p.get("chainId"), p.get("baseToken", {}).get("address", "").lower())
+                        if k not in earliest or p["pairCreatedAt"] < earliest[k]:
+                            earliest[k] = int(p["pairCreatedAt"])
                 best = {}
-                for p in (r.json().get("pairs") or []):
+                for p in pairs:
                     if p.get("chainId") in allowed_cids:
-                        norm = _normalize_dexscreener_pair(p)
+                        k_e = (p.get("chainId"), p.get("baseToken", {}).get("address", "").lower())
+                        norm = _normalize_dexscreener_pair(p, earliest_created_ms=earliest.get(k_e))
                         if norm:
                             k = (norm["chain"], norm["ca"].lower())
                             if k not in best or norm["liquidity_usd"] > best[k]["liquidity_usd"]:
@@ -325,8 +410,9 @@ def search_multi_chain_token(query: str, selected_chains: list[str] | None = Non
     try:
         r = requests.get(f"https://api.dexscreener.com/latest/dex/search?q={q}", headers=HEADERS, timeout=10)
         if r.status_code == 200:
+            pairs = r.json().get("pairs") or []
             best = {}
-            for p in (r.json().get("pairs") or []):
+            for p in pairs:
                 if p.get("chainId") in allowed_cids:
                     norm = _normalize_dexscreener_pair(p)
                     if norm:
@@ -573,58 +659,82 @@ def compute_ohlcv_orderflow_metrics(df: pd.DataFrame) -> pd.DataFrame:
 
 def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_price: float, ignore_mev_wicks: bool = True) -> dict:
     if df is None or df.empty or current_price <= 0 or current_mc <= 0:
-        return {"valid": False, "ath_mc": current_mc, "low_mc": current_mc * 0.2, "drawdown_pct": 0.0, "vol_compression_ratio": 1.0, "fibs_mc": {}}
+        return {"valid": False, "ath_mc": current_mc, "low_mc": current_mc * 0.2, "drawdown_pct": 0.0, "vol_compression_ratio": 1.0, "of_absorbed": False, "fibs_mc": {}}
+    d = compute_ohlcv_orderflow_metrics(df)
     supply_est = current_mc / current_price
     if ignore_mev_wicks:
-        bh = df[["open", "close"]].max(axis=1)
-        ath_price, low_price, ath_idx = max(float(bh.max()), current_price), float(df[["open", "close"]].min(axis=1).min()), bh.idxmax()
+        bh = d[["open", "close"]].max(axis=1)
+        ath_price, low_price, ath_idx = max(float(bh.max()), current_price), float(d[["open", "close"]].min(axis=1).min()), bh.idxmax()
     else:
-        ath_price, low_price, ath_idx = max(float(df["high"].max()), current_price), float(df["low"].min()), df["high"].idxmax()
-    pre = df.loc[:ath_idx]
+        ath_price, low_price, ath_idx = max(float(d["high"].max()), current_price), float(d["low"].min()), d["high"].idxmax()
+    pre = d.loc[:ath_idx]
     swing_low = float(pre["low"].min()) if not pre.empty else low_price
     if swing_low >= ath_price * 0.95:
         swing_low = min(low_price, ath_price * 0.15)
     ath_mc, low_mc = ath_price * supply_est, swing_low * supply_est
     dd = max(0.0, ((ath_price - current_price) / ath_price) * 100.0) if ath_price > 0 else 0.0
-    vols = df["volume"].astype(float).values
+    vols = d["volume"].astype(float).values
     peak_v = float(np.percentile(vols, 95)) if len(vols) >= 5 else float(np.max(vols))
     rec_n = max(3, min(12, len(vols) // 5))
     vr = (float(np.mean(vols[-rec_n:])) / peak_v) if peak_v > 0 else 1.0
-    return {"valid": True, "ath_mc": ath_mc, "low_mc": low_mc, "drawdown_pct": dd, "vol_compression_ratio": vr, "fibs_mc": compute_fib_levels(low_mc, ath_mc)}
+
+    # Check if latest closed candle shows Order Flow Absorption (for Wave-2 active signal detection)
+    last_bp = float(d["buy_pressure"].iloc[-1])
+    last_lwick = float(d["lower_wick_ratio"].iloc[-1])
+    last_delta = float(d["bar_delta"].iloc[-1])
+    of_absorbed = (last_bp >= 0.55 and last_delta > 0) or (last_lwick >= 0.35 and float(d["close"].iloc[-1]) >= float(d["open"].iloc[-1]))
+
+    return {"valid": True, "ath_mc": ath_mc, "low_mc": low_mc, "drawdown_pct": dd, "vol_compression_ratio": vr, "of_absorbed": of_absorbed, "fibs_mc": compute_fib_levels(low_mc, ath_mc)}
 
 
 def score_early_migrated_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_hours: float, buys_24h: int, sells_24h: int, vol_24h: float) -> dict:
     score, reasons = 0, []
     if liquidity_usd >= 25_000 and current_mc >= 50_000:
         score += 25
+        reasons.append("✅ Ρευστότητα ≥$25K & MC ≥$50K (υγιές post-bond pool).")
     elif liquidity_usd >= 12_000 and current_mc >= 30_000:
         score += 15
+        reasons.append("⚠️ Οριακή post-bond ρευστότητα ($12K–$25K).")
     else:
         score += 5
+        reasons.append("❌ Πολύ χαμηλή ρευστότητα.")
+
     if 40 <= drawdown_pct <= 78:
         score += 30
         stage = "🎯 POST-BUNDLE DIP (40%–78%)"
-    elif 25 <= drawdown_pct < 40:
+        reasons.append(f"✅ Καθαρό post-bundle dip (-{drawdown_pct:.1f}% από το 1ο ATH).")
+    elif 20 <= drawdown_pct < 40:
         score += 18
-        stage = "⏳ EARLY PULLBACK"
+        stage = "⏳ EARLY PULLBACK (20%–40%)"
+        reasons.append(f"⏳ Πρώιμη διόρθωση (-{drawdown_pct:.1f}%).")
+    elif drawdown_pct < 20:
+        score += 10
+        stage = "🔥 BREAKOUT / FOMO"
+        reasons.append(f"⚠️ Πολύ κοντά στο ATH (-{drawdown_pct:.1f}%) — περίμενε dip.")
     else:
-        score += 6
-        stage = "🔥/💀 EDGE"
+        score += 4
+        stage = "💀 DEEP BLEED (>78%)"
+        reasons.append(f"❌ Βαθιά πτώση (-{drawdown_pct:.1f}%).")
+
     turnover = (vol_24h / current_mc) if current_mc > 0 else 0.0
     if sells_24h >= 20 and buys_24h >= 25 and turnover >= 0.5:
         score += 25
+        reasons.append(f"✅ Οργανική δραστηριότητα: {buys_24h} buys / {sells_24h} sells.")
     elif sells_24h >= 8 and buys_24h >= 10:
         score += 16
+        reasons.append(f"⚠️ Μέτρια δραστηριότητα: {buys_24h} buys / {sells_24h} sells.")
     else:
         score += 2
-    score += 12 if age_hours <= 72 else (7 if age_hours <= 168 else 3)
-    if vol_compression_ratio <= 0.60 and drawdown_pct >= 40:
+        reasons.append(f"❌ Λίγες πωλήσεις ({sells_24h}) — πιθανό honeypot/νεκρό.")
+
+    score += 12 if age_hours <= 48 else (7 if age_hours <= 120 else 3)
+    if vol_compression_ratio <= 0.60 and drawdown_pct >= 35:
         score += 8
     score = max(0, min(100, score))
     return {"score": score, "stage": stage, "reasons": reasons}
 
 
-def evaluate_early_diamond(eh_sc: dict, safety: dict, max_top10_pct: float = 35.0, max_insiders_pct: float = 10.0, min_early_score: int = 45) -> dict:
+def evaluate_early_diamond(eh_sc: dict, safety: dict, max_top10_pct: float = 35.0, max_insiders_pct: float = 10.0, min_early_score: int = 55) -> dict:
     reasons = list(eh_sc.get("reasons", []))
     score = int(eh_sc.get("score", 0))
     fail_reasons = []
@@ -652,15 +762,24 @@ def evaluate_early_diamond(eh_sc: dict, safety: dict, max_top10_pct: float = 35.
     return {"is_diamond": False, "diamond_score": max(0, score - 25), "safety_badge": "🚫 REJECTED", "reasons": reasons + fail_reasons}
 
 
-def score_apex_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_days: float, buys_24h: int, sells_24h: int, whale_net_delta_usd: float = 0.0) -> dict:
-    score_a = 25 if ath_mc >= 20_000_000 else (22 if ath_mc >= 10_000_000 else (18 if ath_mc >= 4_000_000 else (13 if ath_mc >= 1_000_000 else 4)))
-    score_p = 10 + (8 if whale_net_delta_usd > 5_000 else (-6 if whale_net_delta_usd < -5_000 else 0)) + (3 if liquidity_usd >= 100_000 else 0)
+def score_apex_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_days: float, buys_24h: int, sells_24h: int, of_absorbed: bool = False, whale_net_delta_usd: float = 0.0) -> dict:
+    score_a = 25 if ath_mc >= 20_000_000 else (22 if ath_mc >= 10_000_000 else (18 if ath_mc >= 4_000_000 else (13 if ath_mc >= 1_000_000 else 6)))
+    score_p = 10 + (8 if whale_net_delta_usd > 5_000 else (-6 if whale_net_delta_usd < -5_000 else 0)) + (4 if of_absorbed else 0) + (3 if liquidity_usd >= 100_000 else 0)
     score_p = max(0, min(25, score_p))
-    score_e = 25 if 40 <= drawdown_pct <= 75 else (17 if 75 < drawdown_pct <= 85 else (14 if 28 <= drawdown_pct < 40 else 5))
+    score_e = 25 if 40 <= drawdown_pct <= 75 else (17 if 75 < drawdown_pct <= 82 else (14 if 28 <= drawdown_pct < 40 else 5))
     score_x = 25 if (vol_compression_ratio <= 0.35 and drawdown_pct >= 40) else (18 if vol_compression_ratio <= 0.65 else 10)
     total = score_a + score_p + score_e + score_x
-    verdict = "🎯 SNIPER ENTRY (APEX A+)" if (total >= 76 and 40 <= drawdown_pct <= 82) else ("⏳ WATCHLIST" if total >= 60 else "🚫 PASS")
-    return {"total_score": total, "verdict": verdict, "zone_label": f"DD -{drawdown_pct:.1f}%"}
+
+    has_active_wave2_signal = (40 <= drawdown_pct <= 78) and of_absorbed and (total >= 72) and (vol_compression_ratio <= 0.70)
+    if has_active_wave2_signal:
+        verdict = "🎯 ACTIVE SIGNAL (WAVE 2 DIP)"
+    elif total >= 74 and 40 <= drawdown_pct <= 82:
+        verdict = "🟢 SNIPER ZONE (APEX A+)"
+    elif total >= 60:
+        verdict = "⏳ WATCHLIST"
+    else:
+        verdict = "🚫 PASS"
+    return {"total_score": total, "verdict": verdict, "has_active_signal": has_active_wave2_signal}
 
 
 def build_trade_plan(portfolio_usd: float, risk_per_trade_usd: float, fibs_mc: dict, current_mc: float, sl_mode: str = "No Stop-Loss (Χωρίς SL — Hold / Zero)") -> dict:
@@ -854,6 +973,155 @@ def run_zero_lookahead_backtest(
     return {"trades": trades, "events": events, "equity_curve": pd.DataFrame(eq_pts), "metrics": compute_backtest_metrics(trades, initial_portfolio_usd, equity, max_dd, friction), "era_snapshot": era_snap}
 
 
+# ==============================================================================
+# TAB 6 ENGINE: US/CLOUD-FRIENDLY HYPERLIQUID + KRAKEN FUTURES SPOT BUY SCANNER
+# (NEVER returns all 0s on Streamlit Cloud like geo-blocked Binance fapi!)
+# ==============================================================================
+def _parse_hyperliquid_payload(payload: list) -> tuple[pd.DataFrame, str]:
+    target_assets = ["BTC", "ETH", "SOL", "BNB", "HYPE", "PUMP", "DOGE", "XRP", "LINK", "NEAR", "SUI"]
+    if not isinstance(payload, list) or len(payload) < 2:
+        return pd.DataFrame(), ""
+    universe = payload[0].get("universe", [])
+    ctxs = payload[1]
+    ctx_by_name = {}
+    for idx, meta in enumerate(universe):
+        if idx < len(ctxs):
+            ctx_by_name[meta.get("name", "")] = ctxs[idx]
+
+    rows = []
+    for sym in target_assets:
+        c = ctx_by_name.get(sym)
+        if not c:
+            continue
+        mark = float(c.get("markPx") or 0.0)
+        oracle = float(c.get("oraclePx") or mark or 0.0)
+        prev_day = float(c.get("prevDayPx") or mark or 0.0)
+        if mark <= 0:
+            continue
+        chg24 = ((mark - prev_day) / prev_day * 100.0) if prev_day > 0 else 0.0
+        # Hyperliquid funding is hourly decimal -> convert to 8h % and annualized %
+        f_1h = float(c.get("funding") or 0.0)
+        f8_pct = f_1h * 8.0 * 100.0
+        f_yr_pct = f_1h * 24.0 * 365.0 * 100.0
+        basis_pct = ((mark - oracle) / oracle * 100.0) if oracle > 0 else 0.0
+        oi_usd = float(c.get("openInterest") or 0.0) * mark
+        vol24 = float(c.get("dayNtlVlm") or 0.0)
+
+        if f8_pct <= -0.002 and chg24 <= -2.0:
+            sig = "🟢 SPOT BUY ALERT (Flush + Neg Funding)"
+        elif chg24 <= -3.0 and basis_pct <= 0.02 and f8_pct <= 0.008:
+            sig = "🟡 WATCH SPOT BUY (Dip + Spot ≥ Perp)"
+        elif f8_pct >= 0.025 and chg24 >= 4.0:
+            sig = "🔴 OVERHEATED LONGS (Κίνδυνος Flush)"
+        else:
+            sig = "⚪ NEUTRAL (Αναμονή Sweep)"
+
+        rows.append({
+            "Asset": sym,
+            "Price ($)": round(mark, 4 if mark < 5 else 2),
+            "24h %": round(chg24, 2),
+            "Funding 8h": f"{f8_pct:+.4f}%",
+            "Funding 1yr": f"{f_yr_pct:+.1f}%",
+            "Perp vs Spot": f"{basis_pct:+.3f}%",
+            "Open Interest": fmt_usd(oi_usd),
+            "24h Volume": fmt_usd(vol24),
+            "Spot Buy Signal": sig,
+        })
+    return pd.DataFrame(rows), "Hyperliquid Live Perps/Oracle API (Global / No Geo-Block)"
+
+
+def _parse_kraken_futures_payload(payload: dict) -> tuple[pd.DataFrame, str]:
+    sym_map = {
+        "PF_XBTUSD": "BTC", "PF_ETHUSD": "ETH", "PF_SOLUSD": "SOL",
+        "PF_BNBUSD": "BNB", "PF_DOGEUSD": "DOGE", "PF_XRPUSD": "XRP",
+        "PF_LINKUSD": "LINK", "PF_NEARUSD": "NEAR", "PF_SUIUSD": "SUI",
+    }
+    tickers = payload.get("tickers") or []
+    rows = []
+    for t in tickers:
+        s = t.get("symbol", "")
+        if s not in sym_map:
+            continue
+        mark = float(t.get("markPrice") or t.get("last") or 0.0)
+        idx_px = float(t.get("indexPrice") or mark or 0.0)
+        open24 = float(t.get("open24h") or mark or 0.0)
+        if mark <= 0:
+            continue
+        chg24 = ((mark - open24) / open24 * 100.0) if open24 > 0 else 0.0
+        f_rel = float(t.get("fundingRate") or 0.0)
+        f8_pct = f_rel * 8.0 * 100.0
+        f_yr_pct = f_rel * 24.0 * 365.0 * 100.0
+        basis_pct = ((mark - idx_px) / idx_px * 100.0) if idx_px > 0 else 0.0
+        oi_usd = float(t.get("openInterest") or 0.0) * mark
+        vol24 = float(t.get("volumeQuote") or 0.0)
+
+        if f8_pct <= -0.002 and chg24 <= -2.0:
+            sig = "🟢 SPOT BUY ALERT (Flush + Neg Funding)"
+        elif chg24 <= -3.0 and basis_pct <= 0.02 and f8_pct <= 0.008:
+            sig = "🟡 WATCH SPOT BUY (Dip + Spot ≥ Perp)"
+        elif f8_pct >= 0.025 and chg24 >= 4.0:
+            sig = "🔴 OVERHEATED LONGS (Κίνδυνος Flush)"
+        else:
+            sig = "⚪ NEUTRAL (Αναμονή Sweep)"
+
+        rows.append({
+            "Asset": sym_map[s],
+            "Price ($)": round(mark, 4 if mark < 5 else 2),
+            "24h %": round(chg24, 2),
+            "Funding 8h": f"{f8_pct:+.4f}%",
+            "Funding 1yr": f"{f_yr_pct:+.1f}%",
+            "Perp vs Spot": f"{basis_pct:+.3f}%",
+            "Open Interest": fmt_usd(oi_usd),
+            "24h Volume": fmt_usd(vol24),
+            "Spot Buy Signal": sig,
+        })
+    return pd.DataFrame(rows), "Kraken Futures Live API (Global / US-Friendly)"
+
+
+@st.cache_data(ttl=45, show_spinner=False)
+def fetch_live_spot_liquidation_scanner() -> tuple[pd.DataFrame, str]:
+    # 1. Primary: Hyperliquid (Zero geo-block, includes HYPE & PUMP!)
+    try:
+        r = requests.post(
+            "https://api.hyperliquid.xyz/info",
+            json={"type": "metaAndAssetCtxs"},
+            headers={**HEADERS, "Content-Type": "application/json"},
+            timeout=10,
+        )
+        if r.status_code == 200:
+            df_hl, src_hl = _parse_hyperliquid_payload(r.json())
+            if not df_hl.empty:
+                return df_hl, src_hl
+    except Exception:
+        pass
+
+    # 2. Fallback: Kraken Futures Public API (Zero geo-block on US Streamlit Cloud)
+    try:
+        r = requests.get("https://futures.kraken.com/derivatives/api/v3/tickers", headers=HEADERS, timeout=10)
+        if r.status_code == 200:
+            df_kr, src_kr = _parse_kraken_futures_payload(r.json())
+            if not df_kr.empty:
+                return df_kr, src_kr
+    except Exception:
+        pass
+
+    return pd.DataFrame(), "Offline"
+
+
+def evaluate_liquidate_fun_signal(cluster_swept: bool, covered_ratio: float, spot_flow_pos: bool, cb_prem_pos: bool, sandbag_wall: bool, neg_funding: bool) -> dict:
+    pts = (25 if cluster_swept else 0) + (30 if covered_ratio >= 1.05 else (12 if covered_ratio >= 0.95 else -15)) + (15 if spot_flow_pos else 0) + (10 if cb_prem_pos else 0) + (10 if sandbag_wall else 0) + (10 if neg_funding else 0)
+    pts = max(0, min(100, pts))
+    if covered_ratio < 0.95:
+        verdict = "⛔ ΜΗΝ ΑΓΟΡΑΖΕΙΣ (CASCADE — Κόκκινο Covered)"
+    elif pts >= 70:
+        verdict = "🎯 ΙΣΧΥΡΟ SPOT BUY SIGNAL (Flush Absorbed)"
+    elif pts >= 45:
+        verdict = "🟡 WATCHLIST / ΜΙΚΡΟ SCALE-IN"
+    else:
+        verdict = "⚪ ΑΝΑΜΟΝΗ"
+    return {"score": pts, "verdict": verdict}
+
+
 def fmt_usd(val) -> str:
     if val is None or pd.isna(val):
         return "-"
@@ -908,158 +1176,167 @@ def plot_journey(df_hist: pd.DataFrame, tk: dict, res: dict, chart_key: str, hig
     st.plotly_chart(fig, use_container_width=True, key=chart_key)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
-def fetch_live_spot_liquidation_scanner() -> pd.DataFrame:
-    majors = [
-        ("BTCUSDT", "BTC", "Bitcoin"),
-        ("ETHUSDT", "ETH", "Ethereum"),
-        ("SOLUSDT", "SOL", "Solana"),
-        ("BNBUSDT", "BNB", "BNB"),
-        ("DOGEUSDT", "DOGE", "Dogecoin"),
-        ("XRPUSDT", "XRP", "XRP"),
-        ("LINKUSDT", "LINK", "Chainlink"),
-        ("NEARUSDT", "NEAR", "NEAR"),
-    ]
-    prem_map, tick_map = {}, {}
-    try:
-        r = requests.get("https://fapi.binance.com/fapi/v1/premiumIndex", headers=HEADERS, timeout=8)
-        if r.status_code == 200:
-            for item in r.json():
-                prem_map[item.get("symbol")] = item
-    except Exception:
-        pass
-    try:
-        r = requests.get("https://fapi.binance.com/fapi/v1/ticker/24hr", headers=HEADERS, timeout=8)
-        if r.status_code == 200:
-            for item in r.json():
-                tick_map[item.get("symbol")] = item
-    except Exception:
-        pass
-
-    out = []
-    for sym, short, name in majors:
-        pr = prem_map.get(sym, {})
-        tk = tick_map.get(sym, {})
-        mark = float(pr.get("markPrice") or tk.get("lastPrice") or 0.0)
-        idx_px = float(pr.get("indexPrice") or mark or 0.0)
-        f8 = float(pr.get("lastFundingRate") or 0.0) * 100.0
-        f_yr = f8 * 3.0 * 365.0
-        chg24 = float(tk.get("priceChangePercent") or 0.0)
-        hi24 = float(tk.get("highPrice") or mark)
-        lo24 = float(tk.get("lowPrice") or mark)
-        drop_from_hi = ((hi24 - mark) / hi24 * 100.0) if hi24 > 0 else 0.0
-        bounce_from_lo = ((mark - lo24) / lo24 * 100.0) if lo24 > 0 else 0.0
-        basis = ((mark - idx_px) / idx_px * 100.0) if idx_px > 0 else 0.0
-
-        if f8 <= -0.003 and chg24 <= -2.0:
-            sig = "🟢 SPOT BUY ALERT (Long Flush + Neg Funding)"
-        elif drop_from_hi >= 3.5 and f8 <= 0.005 and basis <= 0.05:
-            sig = "🟡 WATCH SPOT BUY (Dip + Spot/Perp Fair)"
-        elif f8 >= 0.025 and chg24 >= 4.0:
-            sig = "🔴 OVERHEATED LONGS (ΜΗΝ κυνηγάς)"
-        else:
-            sig = "⚪ NEUTRAL (Αναμονή)"
-
-        out.append({
-            "Asset": f"{short} ({name})",
-            "Price ($)": round(mark, 4 if mark < 10 else 2),
-            "24h %": round(chg24, 2),
-            "Από 24h High": f"-{drop_from_hi:.1f}%",
-            "Από 24h Low": f"+{bounce_from_lo:.1f}%",
-            "Funding 8h": f"{f8:+.4f}%",
-            "Funding 1yr": f"{f_yr:+.1f}%",
-            "Perp-Spot": f"{basis:+.3f}%",
-            "Spot Buy Signal": sig,
-        })
-    return pd.DataFrame(out)
-
-
+# ==============================================================================
+# SIDEBAR
+# ==============================================================================
 native_px = get_native_prices_usd()
 with st.sidebar:
     st.title("💎 TYRELLE 1000x")
     st.caption(f"SOL ≈ ${native_px['SOL']:.0f} • BNB ≈ ${native_px['BNB']:.0f}")
     selected_chains = st.multiselect("Chains", list(CHAINS.keys()), default=list(CHAINS.keys()), key="sf_chains") or ["Solana"]
     selected_chains_tuple = tuple(selected_chains)
+
     portfolio_usd = st.number_input("Portfolio ($)", min_value=100.0, value=5000.0, step=250.0, key="sf_port")
     risk_per_trade_usd = st.number_input("Max Ρίσκο / Trade ($)", min_value=10.0, value=100.0, step=25.0, key="sf_risk")
     whale_threshold = st.number_input("Όριο Whale ($)", min_value=250.0, value=1000.0, step=250.0, key="sf_whale")
+
+    st.divider()
+    blacklist_raw = st.text_input("🚫 Απόκρυψη Tickers (Blacklist)", value="CLAUDIA, CLAUDE", help="Βάλε tickers με κόμμα που δεν θες να βλέπεις ποτέ στα scans.", key="sf_bl")
+    blacklist_tuple = tuple(sorted({x.strip().upper() for x in blacklist_raw.split(",") if x.strip()}))
+
     sm_csv = st.file_uploader("Upload Smart Wallets CSV", type=["csv"], key="sf_csv")
-    sm_paste = st.text_area("Ή paste Wallets", height=60, key="sf_paste")
+    sm_paste = st.text_area("Ή paste Wallets", height=55, key="sf_paste")
     tracked_wallets = parse_smart_wallets_input(sm_csv, sm_paste)
     ignore_mev = st.checkbox("Φιλτράρισμα MEV Wicks", value=True, key="sf_mev")
-    limit_per_chain = st.slider("Tokens / Chain", 4, 15, 8, key="sf_lim")
+    limit_per_chain = st.slider("Tokens / Chain", 4, 15, 10, key="sf_lim")
 
 st.title("💎 TYRELLE 1000x MULTI-CHAIN APEX TERMINAL")
-t1, t2, t3, t4, t5, t6 = st.tabs(["📡 1. Live Scanner", "💎 2. Early Hunter (RugCheck)", "🔬 3. Inspector + Flow", "⚖️ 4. Position Sizer", "🧪 5. 1000x Backtest (2022–2026)", "🔥 6. Liquidate.fun Radar"])
+t1, t2, t3, t4, t5, t6 = st.tabs([
+    "📡 1. Live Scanner (Fresh + Wave 2)",
+    "💎 2. Early Hunter (Strict Fresh + RugCheck)",
+    "🔬 3. Inspector + Flow",
+    "⚖️ 4. Position Sizer",
+    "🧪 5. 1000x Backtest (2022–2026)",
+    "🔥 6. Liquidate.fun + Live Majors Radar",
+])
 
+# ==============================================================================
+# TAB 1: LIVE SCANNER (NO ANCIENT DINOSAURS UNLESS ACTIVE WAVE-2 SIGNAL!)
+# ==============================================================================
 with t1:
-    c1, c2 = st.columns([1.4, 3])
-    with c1:
-        run_s1 = st.button("🔄 Σάρωση Όλων των Chains", type="primary", use_container_width=True, key="b_t1")
-    with c2:
-        st.info(f"Chains: **{', '.join(selected_chains)}**")
+    st.subheader("📡 Live Multi-Chain Scanner (Φρέσκα + Ενεργά Wave-2 Σήματα Μόνο)")
+    s1_c1, s1_c2, s1_c3, s1_c4 = st.columns([1.2, 1.2, 1.5, 1.2])
+    with s1_c1:
+        t1_max_age_days = st.slider("Max Ηλικία (ημέρες — Tyrelle ≤30d)", 3, 60, 30, key="t1_age")
+    with s1_c2:
+        t1_max_ath_m = st.number_input("Max ATH ($M — Κόβει δεινόσαυρους)", min_value=5.0, max_value=500.0, value=60.0, step=10.0, key="t1_maxath")
+    with s1_c3:
+        t1_allow_old_wave2 = st.checkbox("Επιτρέπονται παλιά (>Max) ΜΟΝΟ αν έχουν ενεργό Wave-2 Σήμα", value=True, key="t1_w2")
+    with s1_c4:
+        st.write("")
+        run_s1 = st.button("🔄 Σάρωση Τώρα", type="primary", use_container_width=True, key="b_t1")
+
     if run_s1:
-        with st.spinner("Σαρώνω..."):
-            toks = fetch_multi_chain_trending_tokens(selected_chains_tuple, limit_per_chain)
+        st.session_state.pop("s1_df", None)
+        st.session_state.pop("s1_store", None)
+        with st.spinner("Σαρώνω φρέσκα trending & Wave-2 setups (χωρίς απαρχαιωμένα 200M coins)..."):
+            toks = fetch_scanner_tokens(selected_chains_tuple, limit_per_chain, blacklist_tuple)
             rows, store1 = [], {}
-            for t in toks:
+            prog = st.progress(0)
+            for i, t in enumerate(toks):
                 dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 4, 120)
                 if dfc.empty:
                     dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 120)
                 wy = analyze_candles_and_wyckoff(dfc, t["market_cap"], t["price_usd"], ignore_mev)
-                ap = score_apex_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_days"], t["buys_24h"], t["sells_24h"])
+                ap = score_apex_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_days"], t["buys_24h"], t["sells_24h"], of_absorbed=wy["of_absorbed"])
+
+                # STRICT ANTI-DINOSAUR RULE:
+                # 1. Cut coins whose ATH exceeded max_ath_m (e.g. >$60M dinosaurs unless active signal)
+                # 2. Cut old coins (> t1_max_age_days) UNLESS they have an ACTIVE Wave-2 signal!
+                is_fresh = (t["age_days"] <= t1_max_age_days) and (wy["ath_mc"] <= t1_max_ath_m * 1_000_000.0)
+                is_wave2_exception = t1_allow_old_wave2 and ap["has_active_signal"] and (wy["ath_mc"] <= 120_000_000.0)
+                if not (is_fresh or is_wave2_exception):
+                    prog.progress((i + 1) / max(1, len(toks)))
+                    continue
+
                 key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
                 store1[key] = t
-                rows.append({"Coin": key, "APEX Score": ap["total_score"], "Verdict": ap["verdict"], "MC": fmt_usd(t["market_cap"]), "ATH": fmt_usd(wy["ath_mc"]), "DD %": round(wy["drawdown_pct"], 1), "GMGN": t["gmgn_url"]})
+                rows.append({
+                    "Coin": key,
+                    "APEX Score": ap["total_score"],
+                    "Verdict": ap["verdict"],
+                    "Τύπος": "🆕 Fresh" if is_fresh else "🌊 Old Wave-2 Signal",
+                    "MC": fmt_usd(t["market_cap"]),
+                    "ATH": fmt_usd(wy["ath_mc"]),
+                    "DD %": round(wy["drawdown_pct"], 1),
+                    "Age (d)": round(t["age_days"], 1),
+                    "GMGN": t["gmgn_url"],
+                })
+                prog.progress((i + 1) / max(1, len(toks)))
+            prog.empty()
             st.session_state["s1_df"] = pd.DataFrame(rows)
             st.session_state["s1_store"] = store1
             st.session_state["s1_n"] = st.session_state.get("s1_n", 0) + 1
+
     df1 = st.session_state.get("s1_df", pd.DataFrame())
     st1_map = st.session_state.get("s1_store", {})
     n1 = st.session_state.get("s1_n", 0)
     if not df1.empty:
         df1 = df1.sort_values("APEX Score", ascending=False).reset_index(drop=True)
-        st.dataframe(df1, use_container_width=True, hide_index=True, key=f"tbl1_{n1}", column_config={"APEX Score": st.column_config.ProgressColumn("APEX Score", min_value=0, max_value=100, format="%d"), "GMGN": st.column_config.LinkColumn("GMGN", display_text="Open GMGN")})
+        st.dataframe(df1, use_container_width=True, hide_index=True, key=f"tbl1_{n1}", column_config={"APEX Score": st.column_config.ProgressColumn("APEX Score", min_value=0, max_value=100, format="%d"), "DD %": st.column_config.NumberColumn("DD %", format="-%.1f%%"), "GMGN": st.column_config.LinkColumn("GMGN", display_text="Open GMGN")})
         ch1 = st.selectbox("📋 1-Click Copy CA:", df1["Coin"].tolist(), key=f"sel1_{n1}")
         if ch1 in st1_map:
             render_copy_ca_bar(st1_map[ch1])
+    else:
+        st.caption("Πάτα **🔄 Σάρωση Τώρα** — εμφανίζει μόνο φρέσκα (≤30 ημερών) ή παλιά ΜΟΝΟ αν έχουν ενεργό Wave-2 σήμα.")
 
+# ==============================================================================
+# TAB 2: EARLY HUNTER (STRICT FRESH MIGRATED ONLY + RUGCHECK + DAY SIGNALS)
+# ==============================================================================
 with t2:
+    st.subheader("💎 Early Hunter — Αυστηρά Φρέσκα Migrated (Χωρίς Παλιά!) + RugCheck + Σήματα Ημέρας")
     e1, e2, e3, e4 = st.columns(4)
     with e1:
-        eh_age = st.slider("Max Ηλικία (h)", 6, 168, 72, key="eh_a")
+        eh_age = st.slider("Max Πραγματική Ηλικία (ώρες)", 4, 120, 48, step=4, key="eh_a")
     with e2:
-        eh_top10 = st.slider("Max Top10 %", 15, 60, 35, key="eh_t")
+        eh_top10 = st.slider("Max Top10 % (RugCheck)", 15, 60, 35, key="eh_t")
     with e3:
-        eh_sl = st.selectbox("Stop-Loss", ["No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"], key="eh_s")
+        eh_sl = st.selectbox("Stop-Loss (Backtest)", ["No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"], key="eh_s")
     with e4:
         st.write("")
-        run_eh = st.button("💎 Σάρωση Διαμαντιών", type="primary", use_container_width=True, key="b_t2")
+        run_eh = st.button("💎 Σάρωση Φρέσκων Διαμαντιών", type="primary", use_container_width=True, key="b_t2")
+
     if run_eh:
-        with st.spinner("Τρέχω RugCheck/GoPlus & Backtest στα Migrated..."):
-            mtoks = fetch_early_migrated_tokens(selected_chains_tuple, max(limit_per_chain, 12))
-            if not mtoks:
-                mtoks = fetch_multi_chain_trending_tokens(selected_chains_tuple, max(limit_per_chain, 10))
-            erows, estore, fallback_rows = [], {}, []
-            for t in mtoks:
+        st.session_state.pop("e_df", None)
+        st.session_state.pop("e_store", None)
+        with st.spinner(f"Σαρώνω ΑΥΣΤΗΡΑ φρέσκα pools (≤{eh_age}h, 3 σελίδες new_pools) + RugCheck/GoPlus..."):
+            mtoks = fetch_early_migrated_tokens(selected_chains_tuple, max(limit_per_chain, 12), max_age_hours=float(eh_age), blacklist=blacklist_tuple)
+            erows, estore = [], {}
+            prog = st.progress(0)
+            for i, t in enumerate(mtoks):
+                if t["sells_24h"] < 6:
+                    prog.progress((i + 1) / max(1, len(mtoks)))
+                    continue
                 saf = fetch_token_safety(t["chain"], t["ca"])
                 dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "minute", 15, 300)
                 if dfe.empty:
                     dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 150)
                 wy = analyze_candles_and_wyckoff(dfe, t["market_cap"], t["price_usd"], ignore_mev)
+                # Double-check ATH is not an ancient $50M+ coin
+                if wy["ath_mc"] > 30_000_000:
+                    prog.progress((i + 1) / max(1, len(mtoks)))
+                    continue
                 ehs = score_early_migrated_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_hours"], t["buys_24h"], t["sells_24h"], t["vol_24h"])
-                dia = evaluate_early_diamond(ehs, saf, float(eh_top10), 10.0, 45)
-                btr = run_zero_lookahead_backtest(dfe, t["symbol"], t["market_cap"], t["price_usd"], portfolio_usd, risk_per_trade_usd, sl_mode=eh_sl, min_ath_mc=40_000.0, ignore_mev_wicks=ignore_mev)
+                dia = evaluate_early_diamond(ehs, saf, float(eh_top10), 10.0, 50)
+                btr = run_zero_lookahead_backtest(dfe, t["symbol"], t["market_cap"], t["price_usd"], portfolio_usd, risk_per_trade_usd, sl_mode=eh_sl, min_ath_mc=40_000.0, ignore_mev_wicks=ignore_mev, warmup_bars=4, cooldown_bars=2)
                 key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
                 estore[key] = {"tk": t, "df": dfe, "res": btr, "dia": dia}
-                passes_filter = (t["age_hours"] <= eh_age and t["market_cap"] >= 25_000 and t["sells_24h"] >= 4)
-                row_obj = {"Coin": key, "Diamond": "💎 YES" if dia["is_diamond"] else "🚫 NO", "Score": dia["diamond_score"], "Safety": dia["safety_badge"], "MC": fmt_usd(t["market_cap"]), "DD %": round(wy["drawdown_pct"], 1), "Age (h)": round(t["age_hours"], 1), "Sells": t["sells_24h"], "BT PnL": round(btr["metrics"]["net_pnl_usd"], 2), "_d": dia["is_diamond"]}
-                if passes_filter:
-                    erows.append(row_obj)
-                else:
-                    fallback_rows.append(row_obj)
-            if not erows and fallback_rows:
-                erows = fallback_rows
+                erows.append({
+                    "Coin": key,
+                    "Diamond": "💎 YES" if dia["is_diamond"] else "🚫 NO",
+                    "Score": dia["diamond_score"],
+                    "RugCheck": dia["safety_badge"],
+                    "Stage": ehs["stage"],
+                    "MC": fmt_usd(t["market_cap"]),
+                    "1st ATH": fmt_usd(wy["ath_mc"]),
+                    "DD %": round(wy["drawdown_pct"], 1),
+                    "Age (h)": round(t["age_hours"], 1),
+                    "Sells": t["sells_24h"],
+                    "BT PnL": round(btr["metrics"]["net_pnl_usd"], 2),
+                    "_d": dia["is_diamond"],
+                })
+                prog.progress((i + 1) / max(1, len(mtoks)))
+            prog.empty()
             st.session_state["e_df"] = pd.DataFrame(erows)
             st.session_state["e_store"] = estore
             st.session_state["e_n"] = st.session_state.get("e_n", 0) + 1
@@ -1068,97 +1345,85 @@ with t2:
     emap = st.session_state.get("e_store", {})
     en = st.session_state.get("e_n", 0)
     if not edf.empty:
-        only_d = st.checkbox("💎 Μόνο τα Διαμάντια (RugCheck PASS)", value=True, key=f"ef_{en}")
+        n_d = int(edf["_d"].sum())
+        st.caption(f"Βρέθηκαν **{len(edf)}** αυστηρά φρέσκα Migrated pools (≤{eh_age}h) • **💎 {n_d} Διαμάντια** πέρασαν RugCheck.")
+        only_d = st.checkbox("💎 Μόνο τα Διαμάντια (Strict RugCheck PASS)", value=(n_d > 0), key=f"ef_{en}")
         vdf = edf[edf["_d"]].copy() if only_d else edf.copy()
         vdf = vdf.sort_values(["_d", "Score"], ascending=[False, False]).reset_index(drop=True)
         if not vdf.empty:
             st.dataframe(vdf.drop(columns=["_d"]), use_container_width=True, hide_index=True, key=f"tble_{en}")
-            che = st.selectbox("🔎 Επίλεξε Coin:", vdf["Coin"].tolist(), key=f"sele_{en}")
+            che = st.selectbox("🔎 Επίλεξε Φρέσκο Coin:", vdf["Coin"].tolist(), key=f"sele_{en}")
             if che in emap:
                 item_e = emap[che]
-                tk_e = item_e["tk"]
-                df_e_raw = item_e["df"]
+                tk_e, df_e_raw = item_e["tk"], item_e["df"]
                 render_copy_ca_bar(tk_e)
                 for rl in item_e["dia"]["reasons"]:
                     st.write(rl)
 
                 st.divider()
-                st.markdown("### 📅 Σήματα Ημέρας / Εποχής για το Επιλεγμένο Early Hunter (από κάτω)")
-                eh_d_col1, eh_d_col2, eh_d_col3 = st.columns([1.4, 1.4, 1.4])
-                with eh_d_col1:
-                    eh_sig_day = st.date_input(
-                        "Ημέρα Ελέγχου Σήματος",
-                        value=datetime.date.today() - datetime.timedelta(days=1),
-                        min_value=datetime.date(2022, 1, 1),
-                        max_value=datetime.date.today(),
-                        key=f"eh_sday_{en}_{che}",
-                    )
-                with eh_d_col2:
-                    eh_sig_win = st.selectbox(
-                        "Παράθυρο Ημέρας",
-                        ["Ακριβώς εκείνη τη μέρα (±0d)", "±1 ημέρα", "±3 ημέρες"],
-                        key=f"eh_swin_{en}_{che}",
-                    )
-                with eh_d_col3:
-                    eh_sig_sl = st.selectbox(
-                        "Διαχείριση στο Σήμα",
-                        ["No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"],
-                        key=f"eh_ssl_{en}_{che}",
-                    )
+                st.markdown("### 📅 Σήματα Ημέρας για το Επιλεγμένο Early Hunter")
+                dc1, dc2, dc3 = st.columns(3)
+                with dc1:
+                    eh_sig_day = st.date_input("Ημέρα Ελέγχου Σήματος", value=datetime.date.today(), min_value=datetime.date(2022, 1, 1), max_value=datetime.date.today(), key=f"eh_sday_{en}_{che}")
+                with dc2:
+                    eh_sig_win = st.selectbox("Παράθυρο", ["Ακριβώς (±0d)", "±1 ημέρα", "±3 ημέρες"], index=1, key=f"eh_swin_{en}_{che}")
+                with dc3:
+                    eh_sig_sl = st.selectbox("Stop-Loss", ["No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"], key=f"eh_ssl_{en}_{che}")
 
-                w_days = 0 if "±0d" in eh_sig_win else (1 if "±1" in eh_sig_win else 3)
-                d_s = eh_sig_day - datetime.timedelta(days=w_days)
-                d_e = eh_sig_day + datetime.timedelta(days=w_days)
-
+                w_d = 0 if "±0d" in eh_sig_win else (1 if "±1" in eh_sig_win else 3)
+                d_s, d_e = eh_sig_day - datetime.timedelta(days=w_d), eh_sig_day + datetime.timedelta(days=w_d)
                 day_res = run_zero_lookahead_backtest(
-                    df_e_raw,
-                    tk_e["symbol"],
-                    tk_e["market_cap"],
-                    tk_e["price_usd"],
-                    portfolio_usd,
-                    risk_per_trade_usd,
+                    df_e_raw, tk_e["symbol"], tk_e["market_cap"], tk_e["price_usd"],
+                    portfolio_usd, risk_per_trade_usd,
                     strategy_mode="Wave-1 Pullback + Order Flow Absorption",
-                    pullback_min_pct=25.0,
-                    pullback_max_pct=82.0,
-                    sl_mode=eh_sig_sl,
-                    moonbag_mode="Trailing Moonbag (-40% από Peak μετά το 5x)",
-                    min_ath_mc=20_000.0,
-                    max_vol_ratio=0.95,
-                    ignore_mev_wicks=ignore_mev,
-                    warmup_bars=4,
-                    cooldown_bars=2,
-                    start_date=d_s,
-                    end_date=d_e,
+                    pullback_min_pct=25.0, pullback_max_pct=82.0, sl_mode=eh_sig_sl,
+                    min_ath_mc=20_000.0, max_vol_ratio=0.95, ignore_mev_wicks=ignore_mev,
+                    warmup_bars=4, cooldown_bars=2, start_date=d_s, end_date=d_e,
                 )
-
                 if day_res["trades"]:
-                    st.success(f"🎯 **ΕΔΩΣΕ ΣΗΜΑ ({len(day_res['trades'])} trade)** στο διάστημα {d_s} έως {d_e}!")
+                    st.success(f"🎯 **ΕΔΩΣΕ ΣΗΜΑ ({len(day_res['trades'])} trade)** στο διάστημα {d_s} – {d_e}!")
                     d_tdf = pd.DataFrame(day_res["trades"]).drop(columns=["_fibs_mc"], errors="ignore")
                     for col in ["ATH MC ($)", "Entry MC ($)", "Peak MC ($)", "Exit MC ($)", "SL MC ($)"]:
                         if col in d_tdf.columns:
                             d_tdf[col] = d_tdf[col].apply(lambda v: "ΧΩΡΙΣ SL" if (col == "SL MC ($)" and v == 0) else fmt_usd(v))
                     st.dataframe(d_tdf, use_container_width=True, hide_index=True, key=f"eh_dtbl_{en}_{che}")
                 else:
-                    snap_e = day_res.get("era_snapshot", {})
-                    st.warning(f"⏳ **ΔΕΝ έδωσε σήμα** στο διάστημα {d_s} έως {d_e} — Κατάσταση: {snap_e.get('reason', 'Χωρίς σήμα')}")
+                    st.warning(f"⏳ **ΔΕΝ έδωσε σήμα** ({d_s} – {d_e}) — {day_res.get('era_snapshot', {}).get('reason', '')}")
 
                 if not df_e_raw.empty:
                     plot_journey(df_e_raw, tk_e, day_res if day_res["trades"] else item_e["res"], chart_key=f"plte_{en}_{che}", highlight_date=eh_sig_day)
+        else:
+            st.warning("Κανένα φρέσκο coin δεν πέρασε το αυστηρό RugCheck αυτή τη στιγμή. Ξετσέκαρε το «Μόνο τα Διαμάντια» για να δεις όλα τα φρέσκα pools.")
     else:
-        st.info("Πάτα **💎 Σάρωση Διαμαντιών** — αν το φίλτρο ηλικίας/πωλήσεων είναι πολύ αυστηρό, το σύστημα δείχνει αυτόματα τα πιο πρόσφατα διαθέσιμα pools αντί για κενή οθόνη.")
+        st.info("Πάτα **💎 Σάρωση Φρέσκων Διαμαντιών** — δεν φέρνει ΠΟΤΕ παλιά 200M coins, μόνο αληθινά φρέσκα Migrated pools.")
 
+# ==============================================================================
+# TAB 3: INSPECTOR + ORDER FLOW
+# ==============================================================================
 with t3:
     q3 = st.text_input("Ticker ή CA (SOL / BSC 0x / Robinhood 0x)", key="q3")
     if st.button("🔎 Search Όλα τα Chains", type="primary", key="b_t3") and q3:
         st.session_state["m3"] = search_multi_chain_token(q3, selected_chains)
     m3 = st.session_state.get("m3", [])
     if m3:
-        tok3 = m3[0]
+        labels3 = [f"{m['chain_badge']} {m['symbol']} — {m['name']} (MC: {fmt_usd(m['market_cap'])}, Age: {m['age_days']:.1f}d)" for m in m3]
+        i3 = st.selectbox("Επίλεξε:", range(len(labels3)), format_func=lambda i: labels3[i], key="s3_i")
+        tok3 = m3[i3]
         render_copy_ca_bar(tok3)
         tr3 = fetch_pool_trades_geckoterminal(tok3["gecko_network"], tok3["pair_address"])
         of3 = analyze_order_flow(tr3, tok3["chain"], whale_threshold, tracked_wallets)
-        st.info(f"**Order Flow:** {of3['verdict']} | **Whale Net Delta:** {fmt_usd(of3['whale_net_delta_usd'])}")
+        saf3 = fetch_token_safety(tok3["chain"], tok3["ca"])
+        st.info(f"**Order Flow:** {of3['verdict']} | **Whale Net Delta:** {fmt_usd(of3['whale_net_delta_usd'])} | **Buy Pressure:** {of3['buy_pressure_pct']:.1f}%")
+        if saf3.get("ok"):
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Top 10 Holders", f"{saf3['top10_pct']:.1f}%", saf3["source"])
+            k2.metric("LP Locked", f"{saf3['lp_locked_pct']:.1f}%")
+            k3.metric(saf3["safe_flag_1_lbl"], "✅ YES" if saf3["safe_flag_1"] else "❌ NO")
+            k4.metric(saf3["safe_flag_2_lbl"], "✅ YES" if saf3["safe_flag_2"] else "❌ NO")
 
+# ==============================================================================
+# TAB 4: POSITION SIZER
+# ==============================================================================
 with t4:
     a4 = st.number_input("Wave 1 ATH MC ($)", 50_000.0, 1e9, 10_000_000.0, step=500_000.0, key="a4")
     l4 = st.number_input("Swing Low MC ($)", 5_000.0, 1e9, 200_000.0, step=50_000.0, key="l4")
@@ -1166,9 +1431,14 @@ with t4:
     s4 = st.selectbox("Stop-Loss", ["No Stop-Loss (Χωρίς SL — Hold / Zero)", "Tight Stop (20%)", "Wide Stop (40%)"], key="s4")
     pl4 = build_trade_plan(portfolio_usd, risk_per_trade_usd, compute_fib_levels(l4, a4), c4, s4)
     if pl4:
-        st.metric("Θέση ($)", fmt_usd(pl4["position_usd"]), f"R:R 1:{pl4['rr_ratio']:.1f}")
-        st.dataframe(pd.DataFrame(pl4["tps"]), use_container_width=True, hide_index=True, key="t4_tps")
+        st.metric("Θέση ($)", fmt_usd(pl4["position_usd"]), f"R:R 1:{pl4['rr_ratio']:.1f} | BE WR: {pl4['breakeven_winrate']:.0f}%")
+        df_tp4 = pd.DataFrame(pl4["tps"])
+        df_tp4["Target MC ($)"] = df_tp4["Target MC ($)"].apply(fmt_usd)
+        st.dataframe(df_tp4, use_container_width=True, hide_index=True, key="t4_tps")
 
+# ==============================================================================
+# TAB 5: 1000x & ERA BACKTEST (2022–2026)
+# ==============================================================================
 with t5:
     today = datetime.date.today()
     min_22 = datetime.date(2022, 1, 1)
@@ -1184,6 +1454,7 @@ with t5:
     mb5 = st.selectbox("Moonbag (25%)", ["Trailing Moonbag (-40% από Peak μετά το 5x)", "Pure Diamond Moonbag (Hold για $1B / Wave 3)"], key="mb5")
     inc_h = st.checkbox("🏆 Συμπερίληψη $100M–$1B Runners (BONK, WIF, POPCAT, FARTCOIN, FLOKI κ.ά.)", value=True, key="ih5")
     if st.button("🚀 Εκτέλεση 1000x Backtest", type="primary", use_container_width=True, key="b_t5"):
+        st.session_state.pop("b5_df", None)
         with st.spinner("Τρέχω Zero Look-Ahead Backtest..."):
             toks5, seen5 = [], set()
             if inc_h:
@@ -1191,7 +1462,7 @@ with t5:
                     if (t["chain"], t["ca"].lower()) not in seen5:
                         toks5.append(t)
                         seen5.add((t["chain"], t["ca"].lower()))
-            for t in fetch_multi_chain_trending_tokens(selected_chains_tuple, 5):
+            for t in fetch_scanner_tokens(selected_chains_tuple, 5, blacklist_tuple):
                 if (t["chain"], t["ca"].lower()) not in seen5:
                     toks5.append(t)
                     seen5.add((t["chain"], t["ca"].lower()))
@@ -1227,21 +1498,39 @@ with t5:
                 if map5[ch5]["res"]["trades"]:
                     st.dataframe(pd.DataFrame(map5[ch5]["res"]["trades"]).drop(columns=["_fibs_mc"], errors="ignore"), use_container_width=True, hide_index=True, key=f"log5_{n5}")
 
+# ==============================================================================
+# TAB 6: LIQUIDATE.FUN EMBEDDED TERMINAL + LIVE HYPERLIQUID/KRAKEN SPOT RADAR
+# ==============================================================================
 with t6:
-    st.subheader("🔥 Live Spot Buy & Liquidation Scanner (Majors)")
-    st.info(
-        "Η σελίδα `liquidate.fun` μπλοκάρει την προβολή μέσα σε iframe (security headers), οπότε εδώ έχεις **κανονικό Live Scanner** "
-        "που σαρώνει live Funding Rate, Perp-vs-Spot Basis και 24h Flush/Reversal για **BTC, ETH, SOL, BNB, DOGE, XRP, LINK, NEAR** + 1-click άνοιγμα του `liquidate.fun` σε νέο tab."
-    )
-    c_l1, c_l2 = st.columns([1.4, 1])
-    with c_l1:
-        if st.button("🔄 Σάρωση Live Spot Signals Τώρα", type="primary", use_container_width=True, key="b_t6_scan"):
-            st.cache_data.clear()
-    with c_l2:
-        st.link_button("↗️ Άνοιγμα Liquidate.fun Heatmap (Νέο Tab)", "https://liquidate.fun/", use_container_width=True)
+    st.subheader("🔥 Liquidate.fun Terminal & Live Spot Buy Radar (Hyperliquid / Kraken API)")
 
-    df_ls = fetch_live_spot_liquidation_scanner()
-    if not df_ls.empty:
-        st.dataframe(df_ls, use_container_width=True, hide_index=True, key="tbl_t6_live")
-    else:
-        st.warning("Δεν ήταν δυνατή η φόρτωση δεδομένων από Binance Futures API.")
+    col_rad, col_sc = st.columns([1.6, 1])
+    with col_rad:
+        c_b1, c_b2 = st.columns([1.2, 1])
+        with c_b1:
+            if st.button("🔄 Ανανέωση Live Majors", type="primary", use_container_width=True, key="b_t6_scan"):
+                fetch_live_spot_liquidation_scanner.clear()
+        with c_b2:
+            st.link_button("↗️ Άνοιγμα Liquidate.fun (Full Screen)", "https://liquidate.fun/", use_container_width=True)
+
+        df_ls, src_ls = fetch_live_spot_liquidation_scanner()
+        if not df_ls.empty:
+            st.caption(f"Live Πηγή: **{src_ls}** (Χωρίς geo-block στο Streamlit Cloud)")
+            st.dataframe(df_ls, use_container_width=True, hide_index=True, key="tbl_t6_live")
+        else:
+            st.error("Δεν ήταν δυνατή η σύνδεση με Hyperliquid / Kraken Futures API αυτή τη στιγμή.")
+
+    with col_sc:
+        st.markdown("#### 🎯 Liquidate.fun Spot Buy Scorer")
+        lf_sw = st.checkbox("Χτυπήθηκε Long Liquidation Cluster;", value=True, key="lf_sw")
+        lf_cov = st.number_input("Covered Ratio (από το board)", 0.1, 5.0, 1.15, 0.05, key="lf_cov")
+        lf_sp = st.checkbox("Spot Order Flow θετικό;", value=True, key="lf_sp")
+        lf_cb = st.checkbox("Coinbase Premium (CB) θετικό;", value=False, key="lf_cb")
+        lf_wl = st.checkbox("Sandbag Buy Wall ($8M+) από κάτω;", value=True, key="lf_wl")
+        lf_fn = st.checkbox("Funding αρνητικό / χαμηλό;", value=True, key="lf_fn")
+        lfr = evaluate_liquidate_fun_signal(lf_sw, lf_cov, lf_sp, lf_cb, lf_wl, lf_fn)
+        st.metric("Spot Buy Score", f"{lfr['score']} / 100", lfr["verdict"])
+
+    st.divider()
+    st.markdown("#### 🖥️ Live Liquidate.fun Board")
+    components.iframe("https://liquidate.fun/", height=780, scrolling=True)
