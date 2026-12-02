@@ -18,6 +18,7 @@ from apex_engine import (
     compute_fib_levels,
     analyze_candles_and_wyckoff,
     score_early_migrated_setup,
+    evaluate_early_diamond,
     score_apex_setup,
     build_trade_plan,
 )
@@ -31,8 +32,8 @@ from backtest_engine import run_zero_lookahead_backtest, compute_backtest_metric
 from liquidate_radar import fetch_majors_spot_radar, evaluate_liquidate_fun_signal
 
 st.set_page_config(
-    page_title="TYRELLE 1000x APEX TERMINAL v6",
-    page_icon="🎯",
+    page_title="TYRELLE 1000x APEX TERMINAL v7",
+    page_icon="💎",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -51,6 +52,23 @@ def fmt_usd(val) -> str:
     if abs(val) >= 1_000:
         return f"${val / 1_000:.1f}K"
     return f"${val:.2f}"
+
+
+def render_copy_ca_bar(tk: dict, key_prefix: str):
+    """
+    Universal 1-Click Copy CA Box (using st.code native copy button) + direct GMGN/Nansen/DexScreener links.
+    Solves Streamlit dataframe copy limitation across ALL tabs!
+    """
+    st.markdown(f"**📋 1-Click Copy CA — {tk['chain_badge']} `{tk['symbol']}` ({tk['name']}):**")
+    c_code, c_l1, c_l2, c_l3 = st.columns([3.2, 0.9, 0.9, 0.9])
+    with c_code:
+        st.code(tk["ca"], language=None)
+    with c_l1:
+        st.link_button("🟢 GMGN", tk["gmgn_url"], use_container_width=True)
+    with c_l2:
+        st.link_button("🔵 Nansen", tk["nansen_url"], use_container_width=True)
+    with c_l3:
+        st.link_button("📊 DexScr", tk["dexscreener_url"], use_container_width=True)
 
 
 def plot_backtest_journey(df_hist: pd.DataFrame, tk: dict, res: dict, chart_key: str, highlight_date=None):
@@ -125,7 +143,7 @@ def plot_backtest_journey(df_hist: pd.DataFrame, tk: dict, res: dict, chart_key:
         )
 
     fig.update_layout(
-        template="plotly_dark", height=660, xaxis_rangeslider_visible=False,
+        template="plotly_dark", height=640, xaxis_rangeslider_visible=False,
         margin=dict(l=10, r=10, t=35, b=10),
         title=f"📈 {tk['chain_badge']} {tk['symbol']} — Πορεία, Order Flow Σήμα & Moonbag (Zero Look-Ahead)",
     )
@@ -135,7 +153,7 @@ def plot_backtest_journey(df_hist: pd.DataFrame, tk: dict, res: dict, chart_key:
 native_px = get_native_prices_usd()
 
 with st.sidebar:
-    st.title("🎯 TYRELLE 1000x v6")
+    st.title("💎 TYRELLE 1000x v7")
     st.caption(f"SOL ≈ ${native_px['SOL']:.0f} • BNB ≈ ${native_px['BNB']:.0f}")
     st.divider()
 
@@ -161,15 +179,15 @@ with st.sidebar:
 
     st.divider()
     ignore_mev = st.checkbox("Φιλτράρισμα MEV Wicks (Candle Bodies)", value=True, key="sb_mev")
-    limit_per_chain = st.slider("Trending Tokens ανά Chain", 4, 15, 8, key="sb_limit")
+    limit_per_chain = st.slider("Tokens ανά Chain στο Scan", 4, 15, 8, key="sb_limit")
 
-st.title("🎯 TYRELLE 1000x MULTI-CHAIN APEX TERMINAL v6")
-st.caption("SOL • BSC • Robinhood — Wave-1 Pullback (35%–75%) + Order Flow Absorption • 25% Moonbag Engine • Historic $1B Runners Backtest (2022–2026)")
+st.title("💎 TYRELLE 1000x MULTI-CHAIN APEX TERMINAL v7")
+st.caption("1-Click Copy CA σε ΟΛΑ τα Tabs • Early Hunter με Αυτόματο RugCheck/GoPlus (Μόνο Διαμάντια) • 1000x Backtest (2022–2026)")
 
 tab_scanner, tab_early, tab_inspector, tab_manager, tab_backtest, tab_liquidate = st.tabs(
     [
         "📡 1. Live Scanner",
-        "🐣 2. Early Hunter (Migrated + Backtest)",
+        "💎 2. Early Hunter (RugCheck Diamonds)",
         "🔬 3. Inspector + Order Flow",
         "⚖️ 4. Position Sizer",
         "🧪 5. 1000x & Era Backtest (2022–2026)",
@@ -178,7 +196,7 @@ tab_scanner, tab_early, tab_inspector, tab_manager, tab_backtest, tab_liquidate 
 )
 
 # ==============================================================================
-# TAB 1: MULTI-CHAIN LIVE SCANNER
+# TAB 1: MULTI-CHAIN LIVE SCANNER + 1-CLICK COPY CA
 # ==============================================================================
 with tab_scanner:
     sc1, sc2, sc3 = st.columns([1.4, 2, 2])
@@ -196,12 +214,12 @@ with tab_scanner:
             key="t1_preset",
         )
     with sc3:
-        st.info(f"Chains: **{', '.join(selected_chains)}** (Rate-Limit Safe)")
+        st.info(f"Chains: **{', '.join(selected_chains)}** • Πάτα σε οποιαδήποτε γραμμή για 1-Click Copy CA")
 
     if run_scan:
         with st.spinner(f"Σαρώνω live pools σε {', '.join(selected_chains)}..."):
             tokens = fetch_multi_chain_trending_tokens(selected_chains_tuple, limit_per_chain=limit_per_chain)
-            rows = []
+            rows, t1_store = [], {}
             prog = st.progress(0)
             for idx, t in enumerate(tokens):
                 df_c = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], timeframe="hour", aggregate=4, limit=120)
@@ -226,10 +244,11 @@ with tab_scanner:
                     age_days=t["age_days"], buys_24h=t["buys_24h"], sells_24h=t["sells_24h"],
                 )
                 fibs = wyck.get("fibs_mc", {})
+                key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
+                t1_store[key] = t
                 rows.append(
                     {
-                        "Chain": t["chain_badge"],
-                        "Symbol": t["symbol"],
+                        "Coin": key,
                         "APEX Score": apex["total_score"],
                         "Verdict": apex["verdict"],
                         "Current MC": fmt_usd(t["market_cap"]),
@@ -240,117 +259,192 @@ with tab_scanner:
                         "Vol Ratio": f"{vr*100:.0f}%",
                         "Age (d)": round(t["age_days"], 1),
                         "GMGN": t["gmgn_url"],
-                        "Nansen": t["nansen_url"],
-                        "CA": t["ca"],
                     }
                 )
                 prog.progress((idx + 1) / max(1, len(tokens)))
             prog.empty()
             st.session_state["t1_scan_df"] = pd.DataFrame(rows)
+            st.session_state["t1_store"] = t1_store
+            st.session_state["t1_nonce"] = st.session_state.get("t1_nonce", 0) + 1
 
     scan_df = st.session_state.get("t1_scan_df", pd.DataFrame())
+    t1_store = st.session_state.get("t1_store", {})
+    t1_nonce = st.session_state.get("t1_nonce", 0)
     if scan_df.empty:
         st.caption("Πάτα **Σάρωση Όλων των Chains** για live σάρωση.")
     else:
         scan_df = scan_df.sort_values(by="APEX Score", ascending=False).reset_index(drop=True)
-        st.dataframe(
-            scan_df, use_container_width=True, hide_index=True, key="df_t1",
-            column_config={
-                "APEX Score": st.column_config.ProgressColumn("APEX Score", min_value=0, max_value=100, format="%d"),
-                "Drawdown %": st.column_config.NumberColumn("Drawdown %", format="-%.1f%%"),
-                "GMGN": st.column_config.LinkColumn("GMGN", display_text="Open GMGN"),
-                "Nansen": st.column_config.LinkColumn("Nansen AI", display_text="Nansen"),
-            },
-        )
+        sel_t1 = None
+        try:
+            ev_t1 = st.dataframe(
+                scan_df, use_container_width=True, hide_index=True,
+                on_select="rerun", selection_mode="single-row", key=f"df_t1_{t1_nonce}",
+                column_config={
+                    "APEX Score": st.column_config.ProgressColumn("APEX Score", min_value=0, max_value=100, format="%d"),
+                    "Drawdown %": st.column_config.NumberColumn("Drawdown %", format="-%.1f%%"),
+                    "GMGN": st.column_config.LinkColumn("GMGN", display_text="Open GMGN"),
+                },
+            )
+            sr = ev_t1.selection.rows if ev_t1 and hasattr(ev_t1, "selection") else []
+            if sr and sr[0] < len(scan_df):
+                sel_t1 = scan_df.iloc[sr[0]]["Coin"]
+        except Exception:
+            st.dataframe(scan_df, use_container_width=True, hide_index=True, key=f"df_t1_fb_{t1_nonce}")
+
+        t1_keys = scan_df["Coin"].tolist()
+        chosen_t1 = st.selectbox("📋 Επίλεξε Coin για 1-Click Copy CA:", t1_keys, index=t1_keys.index(sel_t1) if sel_t1 in t1_keys else 0, key=f"sel_t1_{t1_nonce}")
+        if chosen_t1 in t1_store:
+            render_copy_ca_bar(t1_store[chosen_t1], key_prefix=f"t1_{t1_nonce}")
 
 
 # ==============================================================================
-# TAB 2: EARLY HUNTER (MIGRATED / POST-BOND + ORDER FLOW BACKTEST)
+# TAB 2: EARLY HUNTER — AUTOMATIC RUGCHECK / GOPLUS + STRICT DIAMONDS ONLY!
 # ==============================================================================
 with tab_early:
-    st.subheader("🐣 Early Hunter — Migrated / Post-Bond Scanner & Backtest")
+    st.subheader("💎 Early Hunter — Migrated / Post-Bond + Αυτόματο RugCheck (Μόνο Διαμάντια)")
+    st.info(
+        "Τρέχει αυτόματα **RugCheck (Solana)** & **GoPlus Security (BSC)** σε κάθε φρέσκο Migrated coin. "
+        "Κόβει αμέσως όσα έχουν **Mint/Freeze ενεργό, Honeypot, υψηλό Top 10 Holders ή Insiders** και κρατάει **ΜΟΝΟ τα καθαρά Διαμάντια** με 1-Click Copy CA."
+    )
+
     e1, e2, e3, e4 = st.columns(4)
     with e1:
         eh_max_age_h = st.slider("Max Ηλικία (ώρες)", 6, 168, 72, step=6, key="eh_age")
         eh_min_sells = st.number_input("Min Sells 24h (≥8)", min_value=0, value=8, step=2, key="eh_sells")
     with e2:
-        eh_min_mc = st.number_input("Min MC ($)", min_value=20_000.0, value=40_000.0, step=10_000.0, key="eh_minmc")
-        eh_max_mc = st.number_input("Max MC ($)", min_value=100_000.0, value=5_000_000.0, step=250_000.0, key="eh_maxmc")
+        eh_max_top10 = st.slider("Max Top 10 Holders % (RugCheck)", 15, 60, 35, step=5, key="eh_top10")
+        eh_max_insiders = st.slider("Max Insiders / Creator %", 0, 25, 10, step=2, key="eh_ins")
     with e3:
-        eh_bt_tf = st.selectbox("Backtest Timeframe", ["15m (Post-Bond)", "5m (Fast)", "1h (2-7d)"], key="eh_tf")
-        eh_bt_sl = st.selectbox("Stop-Loss", ["No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"], key="eh_sl")
+        eh_min_score = st.slider("Min Early Score για Διαμάντι", 40, 90, 60, step=5, key="eh_minsc")
+        eh_bt_sl = st.selectbox("Stop-Loss (Backtest)", ["No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"], key="eh_sl")
     with e4:
-        eh_mb = st.selectbox("Moonbag (25%)", ["Trailing Moonbag (-40% από Peak μετά το 5x)", "Pure Diamond Moonbag (Hold για $1B)", "Fixed Wave 3 TP (15x)"], key="eh_mb")
-        eh_run_btn = st.button("🐣 Σάρωση Migrated + Backtest", type="primary", use_container_width=True, key="btn_eh_scan")
+        eh_bt_tf = st.selectbox("Backtest Timeframe", ["15m (Post-Bond)", "5m (Fast)", "1h (2-7d)"], key="eh_tf")
+        eh_run_btn = st.button("💎 Σάρωση Διαμαντιών (RugCheck)", type="primary", use_container_width=True, key="btn_eh_scan")
 
     eh_tf_map = {"15m (Post-Bond)": ("minute", 15, 300), "5m (Fast)": ("minute", 5, 300), "1h (2-7d)": ("hour", 1, 200)}
     if eh_run_btn:
         eh_unit, eh_agg, eh_lim = eh_tf_map[eh_bt_tf]
-        with st.spinner("Σαρώνω Migrated pools + Order Flow Dip Backtest..."):
+        with st.spinner("Σαρώνω Migrated pools + τρέχω RugCheck/GoPlus Security Audit + Backtest..."):
             m_tokens = fetch_early_migrated_tokens(selected_chains_tuple, limit_per_chain=limit_per_chain)
-            eh_rows, eh_store, eh_all_trades = [], {}, []
+            eh_rows, eh_store = [], {}
             prog = st.progress(0)
+
             for idx, t in enumerate(m_tokens):
-                if not (t["age_hours"] <= eh_max_age_h and eh_min_mc <= t["market_cap"] <= eh_max_mc and t["sells_24h"] >= eh_min_sells):
+                if not (t["age_hours"] <= eh_max_age_h and t["market_cap"] >= 30_000 and t["sells_24h"] >= eh_min_sells):
                     prog.progress((idx + 1) / max(1, len(m_tokens)))
                     continue
+
+                # 1. Run RugCheck (SOL) / GoPlus (BSC) automatically!
+                safety = fetch_token_safety(t["chain"], t["ca"])
+                # 2. Fetch OHLCV & score Early Migrated setup
                 df_e = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], timeframe=eh_unit, aggregate=eh_agg, limit=eh_lim)
                 wyck = analyze_candles_and_wyckoff(df_e, t["market_cap"], t["price_usd"], ignore_mev_wicks=ignore_mev)
                 eh_sc = score_early_migrated_setup(
                     wyck["ath_mc"], t["market_cap"], wyck["drawdown_pct"], wyck["vol_compression_ratio"],
                     t["liquidity_usd"], t["age_hours"], t["buys_24h"], t["sells_24h"], t["vol_24h"],
                 )
+                # 3. Strict Diamond Gate
+                dia = evaluate_early_diamond(
+                    eh_sc, safety,
+                    max_top10_pct=float(eh_max_top10),
+                    max_insiders_pct=float(eh_max_insiders),
+                    min_early_score=int(eh_min_score),
+                )
+                # 4. Zero Look-Ahead Backtest
                 bt_r = run_zero_lookahead_backtest(
                     df=df_e, symbol=t["symbol"], current_mc=t["market_cap"], current_price=t["price_usd"],
                     initial_portfolio_usd=portfolio_usd, risk_per_trade_usd=risk_per_trade_usd,
                     strategy_mode="Wave-1 Pullback + Order Flow Absorption",
-                    pullback_min_pct=35.0, pullback_max_pct=75.0, sl_mode=eh_bt_sl, moonbag_mode=eh_mb,
-                    min_ath_mc=max(60_000.0, eh_min_mc * 1.5), max_vol_ratio=0.90,
+                    pullback_min_pct=35.0, pullback_max_pct=75.0, sl_mode=eh_bt_sl,
+                    moonbag_mode="Trailing Moonbag (-40% από Peak μετά το 5x)",
+                    min_ath_mc=60_000.0, max_vol_ratio=0.90,
                     fee_pct=1.0, slippage_pct=2.5, ignore_mev_wicks=ignore_mev, warmup_bars=6, cooldown_bars=4,
                 )
+
                 key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
-                eh_store[key] = {"tk": t, "df": df_e, "res": bt_r, "eh_sc": eh_sc}
-                eh_all_trades.extend(bt_r["trades"])
+                eh_store[key] = {"tk": t, "df": df_e, "res": bt_r, "eh_sc": eh_sc, "safety": safety, "dia": dia}
                 bm_i = bt_r["metrics"]
+
                 eh_rows.append(
                     {
-                        "Coin": key, "Early Score": eh_sc["score"], "Stage": eh_sc["stage"],
-                        "Current MC": fmt_usd(t["market_cap"]), "1st ATH": fmt_usd(wyck["ath_mc"]),
-                        "DD %": round(wyck["drawdown_pct"], 1), "Age (h)": round(t["age_hours"], 1),
-                        "BT Trades": bm_i["total_trades"], "BT PnL ($)": round(bm_i["net_pnl_usd"], 2), "GMGN": t["gmgn_url"],
+                        "Coin": key,
+                        "Diamond": "💎 YES" if dia["is_diamond"] else "🚫 NO",
+                        "Score": dia["diamond_score"],
+                        "RugCheck / Safety": dia["safety_badge"],
+                        "Top10 %": f"{safety['top10_pct']:.1f}%" if safety.get("ok") else "?",
+                        "LP Lock": f"{safety['lp_locked_pct']:.0f}%" if safety.get("ok") else "?",
+                        "Stage": eh_sc["stage"],
+                        "Current MC": fmt_usd(t["market_cap"]),
+                        "DD %": round(wyck["drawdown_pct"], 1),
+                        "Age (h)": round(t["age_hours"], 1),
+                        "BT PnL ($)": round(bm_i["net_pnl_usd"], 2),
+                        "_is_diamond": dia["is_diamond"],
                     }
                 )
                 prog.progress((idx + 1) / max(1, len(m_tokens)))
             prog.empty()
+
             st.session_state["eh_df"] = pd.DataFrame(eh_rows)
             st.session_state["eh_store"] = eh_store
-            st.session_state["eh_all_trades"] = eh_all_trades
             st.session_state["eh_scan_nonce"] = st.session_state.get("eh_scan_nonce", 0) + 1
 
     eh_df = st.session_state.get("eh_df", pd.DataFrame())
     eh_store = st.session_state.get("eh_store", {})
-    if not eh_df.empty:
-        eh_sorted = eh_df.sort_values(by="Early Score", ascending=False).reset_index(drop=True)
-        eh_nonce = st.session_state.get("eh_scan_nonce", 0)
-        sel_eh_key = None
-        try:
-            ev_eh = st.dataframe(eh_sorted, use_container_width=True, hide_index=True, on_select="rerun", selection_mode="single-row", key=f"df_eh_{eh_nonce}")
-            srows = ev_eh.selection.rows if ev_eh and hasattr(ev_eh, "selection") else []
-            if srows and srows[0] < len(eh_sorted):
-                sel_eh_key = eh_sorted.iloc[srows[0]]["Coin"]
-        except Exception:
-            st.dataframe(eh_sorted, use_container_width=True, hide_index=True, key=f"df_eh_fb_{eh_nonce}")
+    eh_nonce = st.session_state.get("eh_scan_nonce", 0)
 
-        eh_keys = eh_sorted["Coin"].tolist()
-        chosen_eh = st.selectbox("🔎 Επίλεξε Migrated Coin:", eh_keys, index=eh_keys.index(sel_eh_key) if sel_eh_key in eh_keys else 0, key=f"sel_eh_{eh_nonce}")
-        if chosen_eh in eh_store:
-            item = eh_store[chosen_eh]
-            if not item["df"].empty:
-                plot_backtest_journey(item["df"], item["tk"], item["res"], chart_key=f"plt_eh_{eh_nonce}_{chosen_eh}")
+    if eh_df.empty:
+        st.caption("Πάτα **Σάρωση Διαμαντιών (RugCheck)** για να φιλτράρεις μόνο τα ασφαλή, καθαρά Migrated coins.")
+    else:
+        n_dia = int(eh_df["_is_diamond"].sum())
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Σύνολο Migrated που ελέγχθηκαν", len(eh_df))
+        k2.metric("💎 Καθαρά Διαμάντια (RugCheck PASS)", n_dia)
+        k3.metric("🚫 Απορρίφθηκαν (Scam/High Top10/Low Score)", len(eh_df) - n_dia)
+
+        eh_flt = st.radio(
+            "Προβολή:",
+            ["💎 Μόνο τα Διαμάντια (Strict RugCheck PASS)", "Όλα (Δες και γιατί απορρίφθηκαν τα υπόλοιπα)"],
+            horizontal=True,
+            key=f"eh_flt_{eh_nonce}",
+        )
+        view_eh = eh_df[eh_df["_is_diamond"]].copy() if eh_flt.startswith("💎") else eh_df.copy()
+        view_eh = view_eh.sort_values(by=["_is_diamond", "Score"], ascending=[False, False]).reset_index(drop=True)
+        disp_eh = ["Coin", "Diamond", "Score", "RugCheck / Safety", "Top10 %", "LP Lock", "Stage", "Current MC", "DD %", "Age (h)", "BT PnL ($)"]
+
+        if view_eh.empty:
+            st.warning("Δεν πέρασε κανένα coin το αυστηρό RugCheck φίλτρο αυτή τη στιγμή — προστάτευσες το κεφάλαιό σου! Δοκίμασε 'Όλα' για να δεις γιατί κόπηκαν.")
+        else:
+            sel_eh_key = None
+            try:
+                ev_eh = st.dataframe(
+                    view_eh[disp_eh], use_container_width=True, hide_index=True,
+                    on_select="rerun", selection_mode="single-row", key=f"df_eh_{eh_nonce}_{eh_flt}",
+                    column_config={
+                        "Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d"),
+                        "DD %": st.column_config.NumberColumn("DD %", format="-%.1f%%"),
+                    },
+                )
+                srows = ev_eh.selection.rows if ev_eh and hasattr(ev_eh, "selection") else []
+                if srows and srows[0] < len(view_eh):
+                    sel_eh_key = view_eh.iloc[srows[0]]["Coin"]
+            except Exception:
+                st.dataframe(view_eh[disp_eh], use_container_width=True, hide_index=True, key=f"df_eh_fb_{eh_nonce}")
+
+            eh_keys = view_eh["Coin"].tolist()
+            chosen_eh = st.selectbox("🔎 Επίλεξε Coin για 1-Click Copy CA, RugCheck Report & Backtest:", eh_keys, index=eh_keys.index(sel_eh_key) if sel_eh_key in eh_keys else 0, key=f"sel_eh_{eh_nonce}_{eh_flt}")
+            if chosen_eh in eh_store:
+                item = eh_store[chosen_eh]
+                st.divider()
+                render_copy_ca_bar(item["tk"], key_prefix=f"eh_{eh_nonce}")
+                st.markdown(f"### {'💎' if item['dia']['is_diamond'] else '🚫'} {item['tk']['symbol']} — **{item['dia']['safety_badge']}**")
+                for r_txt in item["dia"]["reasons"]:
+                    st.write(r_txt)
+                if not item["df"].empty:
+                    plot_backtest_journey(item["df"], item["tk"], item["res"], chart_key=f"plt_eh_{eh_nonce}_{chosen_eh}")
 
 
 # ==============================================================================
-# TAB 3: INSPECTOR + ORDER FLOW
+# TAB 3: INSPECTOR + ORDER FLOW + 1-CLICK COPY CA
 # ==============================================================================
 with tab_inspector:
     st.subheader("🔬 Multi-Chain Inspector (SOL + BSC + Robinhood) + Live Order Flow")
@@ -372,6 +466,10 @@ with tab_inspector:
         labels = [f"{m['chain_badge']} {m['symbol']} — {m['name']} (MC: {fmt_usd(m['market_cap'])})" for m in matches]
         sel_idx = st.selectbox("Αποτελέσματα:", range(len(labels)), format_func=lambda i: labels[i], key="t3_sel")
         tok = matches[sel_idx]
+
+        # 1-Click Copy CA right at the top!
+        render_copy_ca_bar(tok, key_prefix="t3")
+
         tf_map = {"1d (2022–2026)": ("day", 1, 1000, True), "4h (Swing)": ("hour", 4, 200, False), "1h (Intraday)": ("hour", 1, 200, False), "15m (Scalp)": ("minute", 15, 200, False)}
         u, a, l, d22 = tf_map[tf_choice]
         df_c = fetch_ohlcv_geckoterminal(tok["gecko_network"], tok["pair_address"], timeframe=u, aggregate=a, limit=l, deep_history_2022=d22)
@@ -381,13 +479,7 @@ with tab_inspector:
         safety = fetch_token_safety(tok["chain"], tok["ca"])
         apex = score_apex_setup(wyck["ath_mc"], tok["market_cap"], wyck["drawdown_pct"], wyck["vol_compression_ratio"], tok["liquidity_usd"], tok["age_days"], tok["buys_24h"], tok["sells_24h"], whale_net_delta_usd=oflow["whale_net_delta_usd"])
 
-        st.markdown(f"### {tok['chain_badge']} {tok['name']} (`{tok['symbol']}`) — **{apex['verdict']}**")
-        l1, l2, l3, l4 = st.columns(4)
-        l1.link_button("🟢 GMGN", tok["gmgn_url"], use_container_width=True)
-        l2.link_button("🔵 Nansen AI", tok["nansen_url"], use_container_width=True)
-        l3.link_button("📊 DexScreener", tok["dexscreener_url"], use_container_width=True)
-        l4.metric("APEX Score", f"{apex['total_score']} / 100", apex["zone_label"])
-
+        st.markdown(f"### {tok['chain_badge']} {tok['name']} (`{tok['symbol']}`) — **{apex['verdict']}** (APEX {apex['total_score']}/100)")
         st.info(f"**Order Flow Verdict:** {oflow['verdict']}  |  **Whale Net Delta:** {fmt_usd(oflow['whale_net_delta_usd'])}")
         if safety.get("ok"):
             s1, s2, s3, s4, s5 = st.columns(5)
@@ -415,7 +507,7 @@ with tab_inspector:
 
 
 # ==============================================================================
-# TAB 4: POSITION SIZER (WITH 25% MOONBAG & NO-SL)
+# TAB 4: POSITION SIZER
 # ==============================================================================
 with tab_manager:
     st.subheader("⚖️ Tyrelle 3-Wave & Moonbag Position Sizer")
@@ -443,34 +535,20 @@ with tab_manager:
 
 
 # ==============================================================================
-# TAB 5: 1000x RUNNER & ERA BACKTEST (2022-2026) — WAVE-1 PULLBACK + ORDER FLOW + MOONBAG
+# TAB 5: 1000x RUNNER & ERA BACKTEST + 1-CLICK COPY CA
 # ==============================================================================
 with tab_backtest:
     st.subheader("🧪 1000x Runner & Era Backtest (2022–2026 • Wave-1 Pullback + Order Flow + Moonbag)")
-    st.info(
-        "**Γιατί τώρα βρίσκει ΟΛΑ τα $100M–$1B+ Runners:** "
-        "(1) Ενσωματώσαμε το **Ιστορικό Universe ($100M–$4B Runners)** (BONK, WIF, POPCAT, FARTCOIN, PNUT, PENGU, GIGA, MOODENG, GOAT, SPX, USELESS, FLOKI, CAKE, BABYDOGE, CHEEMS) + Live Trending. "
-        "(2) Νέα στρατηγική **Wave-1 Pullback Range (35%–75%) + Order Flow Absorption** (χωρίς να κολλάει σε 1 άκαμπτο Fib line). "
-        "(3) **Tyrelle 3-Wave Targets + 25% Moonbag:** 25% στο TP1 (ATH/2.5x), 50% στο TP2 (Wave 2 / 5x) και **25% Moonbag** για Wave 3 ($300M–$1B+ / 50x–1000x)."
-    )
-
     today = datetime.date.today()
     min_2022 = datetime.date(2022, 1, 1)
 
     u_c1, u_c2, u_c3 = st.columns([1.8, 1.5, 1.5])
     with u_c1:
-        bt_strat = st.selectbox(
-            "🧠 Στρατηγική Εισόδου (Zero Look-Ahead)",
-            [
-                "Wave-1 Pullback + Order Flow Absorption",
-                "Classic Fib Sniper (0.618 / 0.786)",
-            ],
-            key="t5_strat",
-        )
+        bt_strat = st.selectbox("🧠 Στρατηγική Εισόδου", ["Wave-1 Pullback + Order Flow Absorption", "Classic Fib Sniper (0.618 / 0.786)"], key="t5_strat")
     with u_c2:
-        include_historic = st.checkbox("🏆 Συμπερίληψη $100M–$1B Runners (WIF, BONK, FARTCOIN, FLOKI κ.ά.)", value=True, key="t5_hist")
+        include_historic = st.checkbox("🏆 Συμπερίληψη $100M–$1B Runners", value=True, key="t5_hist")
     with u_c3:
-        include_trending = st.checkbox("📡 + Σημερινά Trending Pools (SOL/BSC/Robinhood)", value=True, key="t5_trend")
+        include_trending = st.checkbox("📡 + Σημερινά Trending Pools", value=True, key="t5_trend")
 
     scan_mode = st.radio("Τρόπος Σάρωσης", ["📆 Πλήρες Εύρος (2022–2026 / Custom)", "📅 Μία Συγκεκριμένη Ημέρα (Era Snapshot)"], horizontal=True, key="t5_mode")
 
@@ -502,11 +580,7 @@ with tab_backtest:
         bt_sl_mode = st.selectbox("Stop-Loss Rule", ["No Stop-Loss (Χωρίς SL)", "Wide 40%", "Tight 20%", "Below 0.886 Fib"], key="t5_sl")
         bt_moonbag = st.selectbox(
             "💎 Διαχείριση Moonbag (25%)",
-            [
-                "Trailing Moonbag (-40% από Peak μετά το 5x)",
-                "Pure Diamond Moonbag (Hold για $1B / Wave 3)",
-                "Fixed Wave 3 TP (15x / 2.618 Fib)",
-            ],
+            ["Trailing Moonbag (-40% από Peak μετά το 5x)", "Pure Diamond Moonbag (Hold για $1B / Wave 3)", "Fixed Wave 3 TP (15x / 2.618 Fib)"],
             key="t5_mb",
         )
     with p3:
@@ -518,17 +592,12 @@ with tab_backtest:
 
     custom_cas_text = st.text_input("Πρόσθεσε extra Tickers/CAs (με κόμμα)", placeholder="π.χ. TRUMP, PONS, SHIB", key="t5_custom")
 
-    tf_bt_map = {
-        "1d (Ημερήσιο — Πλήρες 2022–2026)": ("day", 1, 1000, True),
-        "4h (έως ~150 ημέρες)": ("hour", 4, 1000, False),
-        "1h (έως ~40 ημέρες)": ("hour", 1, 1000, False),
-    }
+    tf_bt_map = {"1d (Ημερήσιο — Πλήρες 2022–2026)": ("day", 1, 1000, True), "4h (έως ~150 ημέρες)": ("hour", 4, 1000, False), "1h (έως ~40 ημέρες)": ("hour", 1, 1000, False)}
     bt_unit, bt_agg, bt_lim, bt_deep22 = tf_bt_map[bt_tf]
 
     if st.button("🚀 Εκτέλεση 1000x & Era Backtest", type="primary", use_container_width=True, key="btn_t5_run"):
-        with st.spinner(f"Σαρώνω $1B Runners & Trending ({bt_start_date} – {bt_end_date}) με Zero Look-Ahead..."):
-            tokens = []
-            seen = set()
+        with st.spinner(f"Σαρώνω $1B Runners & Trending ({bt_start_date} – {bt_end_date})..."):
+            tokens, seen = [], set()
             if include_historic:
                 for t in fetch_historic_billion_runners(selected_chains_tuple):
                     k = (t["chain"], t["ca"].lower())
@@ -556,10 +625,7 @@ with tab_backtest:
             prog = st.progress(0)
 
             for idx, tk in enumerate(tokens):
-                df_h = fetch_ohlcv_geckoterminal(
-                    tk["gecko_network"], tk["pair_address"],
-                    timeframe=bt_unit, aggregate=bt_agg, limit=bt_lim, deep_history_2022=bt_deep22,
-                )
+                df_h = fetch_ohlcv_geckoterminal(tk["gecko_network"], tk["pair_address"], timeframe=bt_unit, aggregate=bt_agg, limit=bt_lim, deep_history_2022=bt_deep22)
                 r = run_zero_lookahead_backtest(
                     df=df_h, symbol=tk["symbol"], current_mc=tk["market_cap"], current_price=tk["price_usd"],
                     initial_portfolio_usd=portfolio_usd, risk_per_trade_usd=risk_per_trade_usd,
@@ -569,8 +635,7 @@ with tab_backtest:
                     fee_pct=bt_fee, slippage_pct=bt_slip, ignore_mev_wicks=ignore_mev,
                     start_date=bt_start_date, end_date=bt_end_date,
                 )
-                snap = r["era_snapshot"]
-                m = r["metrics"]
+                snap, m = r["era_snapshot"], r["metrics"]
                 key = f"{tk['chain_badge']} {tk['symbol']} ({tk['ca'][:6]}…)"
                 era_store[key] = {"tk": tk, "df": df_h, "res": r}
 
@@ -589,39 +654,33 @@ with tab_backtest:
 
                 era_rows.append(
                     {
-                        "Coin": key,
-                        "Chain": tk["chain_short"],
-                        "Σήμα;": status_lbl,
+                        "Coin": key, "Chain": tk["chain_short"], "Σήμα;": status_lbl,
                         "Peak Mult": f"{max_m:.1f}x" if has_sig else "-",
                         "MC Εποχής": fmt_usd(snap.get("era_mc")) if snap.get("existed") else "-",
                         "Running ATH": fmt_usd(snap.get("running_ath_mc")) if snap.get("existed") else "-",
                         "Λόγος / Κατάσταση": snap.get("reason", ""),
                         "Net PnL ($)": round(m["net_pnl_usd"], 2) if has_sig else 0.0,
                         "Outcome": r["trades"][-1]["Outcome"] if has_sig else "-",
-                        "_has_sig": has_sig,
-                        "_existed": bool(snap.get("existed")),
+                        "_has_sig": has_sig, "_existed": bool(snap.get("existed")),
                     }
                 )
                 prog.progress((idx + 1) / max(1, len(tokens)))
             prog.empty()
 
-            st.session_state["v6_era_store"] = era_store
-            st.session_state["v6_era_df"] = pd.DataFrame(era_rows)
-            st.session_state["v6_all_trades"] = all_trades
-            st.session_state["v6_friction"] = total_friction
-            st.session_state["v6_era_day"] = era_day
-            st.session_state["v6_scan_nonce"] = st.session_state.get("v6_scan_nonce", 0) + 1
+            st.session_state["v7_era_store"] = era_store
+            st.session_state["v7_era_df"] = pd.DataFrame(era_rows)
+            st.session_state["v7_all_trades"] = all_trades
+            st.session_state["v7_friction"] = total_friction
+            st.session_state["v7_era_day"] = era_day
+            st.session_state["v7_scan_nonce"] = st.session_state.get("v7_scan_nonce", 0) + 1
 
-    era_df = st.session_state.get("v6_era_df", pd.DataFrame())
-    era_store = st.session_state.get("v6_era_store", {})
-    all_trades = st.session_state.get("v6_all_trades", [])
-    v6_nonce = st.session_state.get("v6_scan_nonce", 0)
+    era_df = st.session_state.get("v7_era_df", pd.DataFrame())
+    era_store = st.session_state.get("v7_era_store", {})
+    all_trades = st.session_state.get("v7_all_trades", [])
+    v7_nonce = st.session_state.get("v7_scan_nonce", 0)
 
-    if era_df.empty:
-        st.caption("Πάτα **Εκτέλεση 1000x & Era Backtest** για να δεις τα αποτελέσματα σε όλα τα ιστορικά $1B runners & trending.")
-    else:
-        n_existed = int(era_df["_existed"].sum())
-        n_signals = int(era_df["_has_sig"].sum())
+    if not era_df.empty:
+        n_existed, n_signals = int(era_df["_existed"].sum()), int(era_df["_has_sig"].sum())
         if all_trades:
             tdf_all = pd.DataFrame(all_trades).sort_values("Exit Time").reset_index(drop=True)
             cur_eq, pk_eq, max_dd = portfolio_usd, portfolio_usd, 0.0
@@ -629,7 +688,7 @@ with tab_backtest:
                 cur_eq += row["PnL ($)"]
                 pk_eq = max(pk_eq, cur_eq)
                 max_dd = max(max_dd, ((pk_eq - cur_eq) / pk_eq) * 100.0 if pk_eq > 0 else 0.0)
-            bm = compute_backtest_metrics(all_trades, portfolio_usd, cur_eq, max_dd, st.session_state.get("v6_friction", 0.0))
+            bm = compute_backtest_metrics(all_trades, portfolio_usd, cur_eq, max_dd, st.session_state.get("v7_friction", 0.0))
         else:
             bm = compute_backtest_metrics([], portfolio_usd, portfolio_usd, 0.0, 0.0)
 
@@ -641,7 +700,7 @@ with tab_backtest:
         b5.metric("Profit Factor", f"{bm['profit_factor']:.2f}")
         b6.metric("Max Drawdown", f"-{bm['max_dd_pct']:.1f}%")
 
-        flt = st.radio("Φίλτρο:", ["Μόνο όσα έδωσαν Σήμα 🎯", "Όλα όσα υπήρχαν τότε", "Όλα"], horizontal=True, key=f"t5_flt_{v6_nonce}")
+        flt = st.radio("Φίλτρο:", ["Μόνο όσα έδωσαν Σήμα 🎯", "Όλα όσα υπήρχαν τότε", "Όλα"], horizontal=True, key=f"t5_flt_{v7_nonce}")
         view_df = era_df.copy()
         if flt == "Μόνο όσα έδωσαν Σήμα 🎯":
             view_df = view_df[view_df["_has_sig"]]
@@ -651,37 +710,32 @@ with tab_backtest:
         view_df = view_df.sort_values(by=["_has_sig", "Net PnL ($)"], ascending=[False, False]).reset_index(drop=True)
         disp_cols = ["Coin", "Chain", "Σήμα;", "Peak Mult", "MC Εποχής", "Running ATH", "Λόγος / Κατάσταση", "Net PnL ($)", "Outcome"]
 
-        if view_df.empty:
-            st.warning("Κανένα coin σε αυτό το φίλτρο.")
-        else:
+        if not view_df.empty:
             selected_key = None
             try:
-                ev = st.dataframe(
-                    view_df[disp_cols], use_container_width=True, hide_index=True,
-                    on_select="rerun", selection_mode="single-row", key=f"t5_df_{v6_nonce}_{flt}",
-                )
+                ev = st.dataframe(view_df[disp_cols], use_container_width=True, hide_index=True, on_select="rerun", selection_mode="single-row", key=f"t5_df_{v7_nonce}_{flt}")
                 sel_rows = ev.selection.rows if ev and hasattr(ev, "selection") else []
                 if sel_rows and sel_rows[0] < len(view_df):
                     selected_key = view_df.iloc[sel_rows[0]]["Coin"]
             except Exception:
-                st.dataframe(view_df[disp_cols], use_container_width=True, hide_index=True, key=f"t5_dffb_{v6_nonce}")
+                st.dataframe(view_df[disp_cols], use_container_width=True, hide_index=True, key=f"t5_dffb_{v7_nonce}")
 
             keys_list = view_df["Coin"].tolist()
-            chosen_key = st.selectbox("🔎 Πάτα στον πίνακα ή επίλεξε Coin:", keys_list, index=keys_list.index(selected_key) if selected_key in keys_list else 0, key=f"t5_sel_{v6_nonce}_{flt}")
+            chosen_key = st.selectbox("🔎 Πάτα στον πίνακα ή επίλεξε Coin:", keys_list, index=keys_list.index(selected_key) if selected_key in keys_list else 0, key=f"t5_sel_{v7_nonce}_{flt}")
 
             if chosen_key in era_store:
                 item = era_store[chosen_key]
                 tk_sel, df_sel, res_sel = item["tk"], item["df"], item["res"]
                 st.divider()
-                st.markdown(f"## 🎬 Πορεία: **{tk_sel['chain_badge']} {tk_sel['name']} (`{tk_sel['symbol']}`)**")
+                render_copy_ca_bar(tk_sel, key_prefix=f"t5_{v7_nonce}")
                 if not df_sel.empty:
-                    plot_backtest_journey(df_sel, tk_sel, res_sel, chart_key=f"plt_t5_{v6_nonce}_{chosen_key}", highlight_date=st.session_state.get("v6_era_day"))
+                    plot_backtest_journey(df_sel, tk_sel, res_sel, chart_key=f"plt_t5_{v7_nonce}_{chosen_key}", highlight_date=st.session_state.get("v7_era_day"))
                 if res_sel["trades"]:
                     tdf_c = pd.DataFrame(res_sel["trades"]).drop(columns=["_fibs_mc"], errors="ignore")
                     for col in ["ATH MC ($)", "Entry MC ($)", "Peak MC ($)", "Exit MC ($)", "SL MC ($)"]:
                         if col in tdf_c.columns:
                             tdf_c[col] = tdf_c[col].apply(lambda v: "ΧΩΡΙΣ SL" if (col == "SL MC ($)" and v == 0) else fmt_usd(v))
-                    st.dataframe(tdf_c, use_container_width=True, hide_index=True, key=f"t5_log_{v6_nonce}")
+                    st.dataframe(tdf_c, use_container_width=True, hide_index=True, key=f"t5_log_{v7_nonce}")
                 else:
                     st.info(f"ℹ️ **Γιατί δεν έδωσε σήμα:** {res_sel['era_snapshot'].get('reason', '')}")
 
