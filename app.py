@@ -15,7 +15,7 @@ if _APP_DIR not in _sys.path:
     _sys.path.insert(0, _APP_DIR)
 
 st.set_page_config(
-    page_title="TYRELLE 1000x MULTI-CHAIN TERMINAL (SINGLE-FILE)",
+    page_title="TYRELLE 1000x MULTI-CHAIN TERMINAL",
     page_icon="💎",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -23,7 +23,7 @@ st.set_page_config(
 
 st.markdown("<style>.stApp { background-color: #0b0e14; color: #e6edf3; }</style>", unsafe_allow_html=True)
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleSingleFileTerminal/10.0)"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (TyrelleSingleFileTerminal/11.0)"}
 
 CHAINS = {
     "Solana": {
@@ -79,16 +79,6 @@ HISTORIC_RUNNERS = {
     ],
     "Robinhood Chain": [],
 }
-
-MAJORS = [
-    ("BTCUSDT", "BTC", "Bitcoin"),
-    ("ETHUSDT", "ETH", "Ethereum"),
-    ("SOLUSDT", "SOL", "Solana"),
-    ("BNBUSDT", "BNB", "BNB"),
-    ("DOGEUSDT", "DOGE", "Dogecoin"),
-    ("XRPUSDT", "XRP", "XRP"),
-    ("LINKUSDT", "LINK", "Chainlink"),
-]
 
 _OHLCV_CACHE: dict[tuple, tuple[float, pd.DataFrame]] = {}
 _LAST_GECKO_REQ_TS = 0.0
@@ -634,7 +624,7 @@ def score_early_migrated_setup(ath_mc: float, current_mc: float, drawdown_pct: f
     return {"score": score, "stage": stage, "reasons": reasons}
 
 
-def evaluate_early_diamond(eh_sc: dict, safety: dict, max_top10_pct: float = 35.0, max_insiders_pct: float = 10.0, min_early_score: int = 60) -> dict:
+def evaluate_early_diamond(eh_sc: dict, safety: dict, max_top10_pct: float = 35.0, max_insiders_pct: float = 10.0, min_early_score: int = 45) -> dict:
     reasons = list(eh_sc.get("reasons", []))
     score = int(eh_sc.get("score", 0))
     fail_reasons = []
@@ -918,9 +908,75 @@ def plot_journey(df_hist: pd.DataFrame, tk: dict, res: dict, chart_key: str, hig
     st.plotly_chart(fig, use_container_width=True, key=chart_key)
 
 
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_live_spot_liquidation_scanner() -> pd.DataFrame:
+    majors = [
+        ("BTCUSDT", "BTC", "Bitcoin"),
+        ("ETHUSDT", "ETH", "Ethereum"),
+        ("SOLUSDT", "SOL", "Solana"),
+        ("BNBUSDT", "BNB", "BNB"),
+        ("DOGEUSDT", "DOGE", "Dogecoin"),
+        ("XRPUSDT", "XRP", "XRP"),
+        ("LINKUSDT", "LINK", "Chainlink"),
+        ("NEARUSDT", "NEAR", "NEAR"),
+    ]
+    prem_map, tick_map = {}, {}
+    try:
+        r = requests.get("https://fapi.binance.com/fapi/v1/premiumIndex", headers=HEADERS, timeout=8)
+        if r.status_code == 200:
+            for item in r.json():
+                prem_map[item.get("symbol")] = item
+    except Exception:
+        pass
+    try:
+        r = requests.get("https://fapi.binance.com/fapi/v1/ticker/24hr", headers=HEADERS, timeout=8)
+        if r.status_code == 200:
+            for item in r.json():
+                tick_map[item.get("symbol")] = item
+    except Exception:
+        pass
+
+    out = []
+    for sym, short, name in majors:
+        pr = prem_map.get(sym, {})
+        tk = tick_map.get(sym, {})
+        mark = float(pr.get("markPrice") or tk.get("lastPrice") or 0.0)
+        idx_px = float(pr.get("indexPrice") or mark or 0.0)
+        f8 = float(pr.get("lastFundingRate") or 0.0) * 100.0
+        f_yr = f8 * 3.0 * 365.0
+        chg24 = float(tk.get("priceChangePercent") or 0.0)
+        hi24 = float(tk.get("highPrice") or mark)
+        lo24 = float(tk.get("lowPrice") or mark)
+        drop_from_hi = ((hi24 - mark) / hi24 * 100.0) if hi24 > 0 else 0.0
+        bounce_from_lo = ((mark - lo24) / lo24 * 100.0) if lo24 > 0 else 0.0
+        basis = ((mark - idx_px) / idx_px * 100.0) if idx_px > 0 else 0.0
+
+        if f8 <= -0.003 and chg24 <= -2.0:
+            sig = "🟢 SPOT BUY ALERT (Long Flush + Neg Funding)"
+        elif drop_from_hi >= 3.5 and f8 <= 0.005 and basis <= 0.05:
+            sig = "🟡 WATCH SPOT BUY (Dip + Spot/Perp Fair)"
+        elif f8 >= 0.025 and chg24 >= 4.0:
+            sig = "🔴 OVERHEATED LONGS (ΜΗΝ κυνηγάς)"
+        else:
+            sig = "⚪ NEUTRAL (Αναμονή)"
+
+        out.append({
+            "Asset": f"{short} ({name})",
+            "Price ($)": round(mark, 4 if mark < 10 else 2),
+            "24h %": round(chg24, 2),
+            "Από 24h High": f"-{drop_from_hi:.1f}%",
+            "Από 24h Low": f"+{bounce_from_lo:.1f}%",
+            "Funding 8h": f"{f8:+.4f}%",
+            "Funding 1yr": f"{f_yr:+.1f}%",
+            "Perp-Spot": f"{basis:+.3f}%",
+            "Spot Buy Signal": sig,
+        })
+    return pd.DataFrame(out)
+
+
 native_px = get_native_prices_usd()
 with st.sidebar:
-    st.title("💎 TYRELLE 1000x (SINGLE FILE)")
+    st.title("💎 TYRELLE 1000x")
     st.caption(f"SOL ≈ ${native_px['SOL']:.0f} • BNB ≈ ${native_px['BNB']:.0f}")
     selected_chains = st.multiselect("Chains", list(CHAINS.keys()), default=list(CHAINS.keys()), key="sf_chains") or ["Solana"]
     selected_chains_tuple = tuple(selected_chains)
@@ -981,23 +1037,33 @@ with t2:
         run_eh = st.button("💎 Σάρωση Διαμαντιών", type="primary", use_container_width=True, key="b_t2")
     if run_eh:
         with st.spinner("Τρέχω RugCheck/GoPlus & Backtest στα Migrated..."):
-            mtoks = fetch_early_migrated_tokens(selected_chains_tuple, limit_per_chain)
-            erows, estore = [], {}
+            mtoks = fetch_early_migrated_tokens(selected_chains_tuple, max(limit_per_chain, 12))
+            if not mtoks:
+                mtoks = fetch_multi_chain_trending_tokens(selected_chains_tuple, max(limit_per_chain, 10))
+            erows, estore, fallback_rows = [], {}, []
             for t in mtoks:
-                if t["age_hours"] > eh_age or t["market_cap"] < 30_000 or t["sells_24h"] < 8:
-                    continue
                 saf = fetch_token_safety(t["chain"], t["ca"])
                 dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "minute", 15, 300)
+                if dfe.empty:
+                    dfe = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 150)
                 wy = analyze_candles_and_wyckoff(dfe, t["market_cap"], t["price_usd"], ignore_mev)
                 ehs = score_early_migrated_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_hours"], t["buys_24h"], t["sells_24h"], t["vol_24h"])
-                dia = evaluate_early_diamond(ehs, saf, float(eh_top10), 10.0, 60)
-                btr = run_zero_lookahead_backtest(dfe, t["symbol"], t["market_cap"], t["price_usd"], portfolio_usd, risk_per_trade_usd, sl_mode=eh_sl, min_ath_mc=60_000.0, ignore_mev_wicks=ignore_mev)
+                dia = evaluate_early_diamond(ehs, saf, float(eh_top10), 10.0, 45)
+                btr = run_zero_lookahead_backtest(dfe, t["symbol"], t["market_cap"], t["price_usd"], portfolio_usd, risk_per_trade_usd, sl_mode=eh_sl, min_ath_mc=40_000.0, ignore_mev_wicks=ignore_mev)
                 key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
                 estore[key] = {"tk": t, "df": dfe, "res": btr, "dia": dia}
-                erows.append({"Coin": key, "Diamond": "💎 YES" if dia["is_diamond"] else "🚫 NO", "Score": dia["diamond_score"], "Safety": dia["safety_badge"], "MC": fmt_usd(t["market_cap"]), "DD %": round(wy["drawdown_pct"], 1), "BT PnL": round(btr["metrics"]["net_pnl_usd"], 2), "_d": dia["is_diamond"]})
+                passes_filter = (t["age_hours"] <= eh_age and t["market_cap"] >= 25_000 and t["sells_24h"] >= 4)
+                row_obj = {"Coin": key, "Diamond": "💎 YES" if dia["is_diamond"] else "🚫 NO", "Score": dia["diamond_score"], "Safety": dia["safety_badge"], "MC": fmt_usd(t["market_cap"]), "DD %": round(wy["drawdown_pct"], 1), "Age (h)": round(t["age_hours"], 1), "Sells": t["sells_24h"], "BT PnL": round(btr["metrics"]["net_pnl_usd"], 2), "_d": dia["is_diamond"]}
+                if passes_filter:
+                    erows.append(row_obj)
+                else:
+                    fallback_rows.append(row_obj)
+            if not erows and fallback_rows:
+                erows = fallback_rows
             st.session_state["e_df"] = pd.DataFrame(erows)
             st.session_state["e_store"] = estore
             st.session_state["e_n"] = st.session_state.get("e_n", 0) + 1
+
     edf = st.session_state.get("e_df", pd.DataFrame())
     emap = st.session_state.get("e_store", {})
     en = st.session_state.get("e_n", 0)
@@ -1009,11 +1075,77 @@ with t2:
             st.dataframe(vdf.drop(columns=["_d"]), use_container_width=True, hide_index=True, key=f"tble_{en}")
             che = st.selectbox("🔎 Επίλεξε Coin:", vdf["Coin"].tolist(), key=f"sele_{en}")
             if che in emap:
-                render_copy_ca_bar(emap[che]["tk"])
-                for rl in emap[che]["dia"]["reasons"]:
+                item_e = emap[che]
+                tk_e = item_e["tk"]
+                df_e_raw = item_e["df"]
+                render_copy_ca_bar(tk_e)
+                for rl in item_e["dia"]["reasons"]:
                     st.write(rl)
-                if not emap[che]["df"].empty:
-                    plot_journey(emap[che]["df"], emap[che]["tk"], emap[che]["res"], chart_key=f"plte_{en}_{che}")
+
+                st.divider()
+                st.markdown("### 📅 Σήματα Ημέρας / Εποχής για το Επιλεγμένο Early Hunter (από κάτω)")
+                eh_d_col1, eh_d_col2, eh_d_col3 = st.columns([1.4, 1.4, 1.4])
+                with eh_d_col1:
+                    eh_sig_day = st.date_input(
+                        "Ημέρα Ελέγχου Σήματος",
+                        value=datetime.date.today() - datetime.timedelta(days=1),
+                        min_value=datetime.date(2022, 1, 1),
+                        max_value=datetime.date.today(),
+                        key=f"eh_sday_{en}_{che}",
+                    )
+                with eh_d_col2:
+                    eh_sig_win = st.selectbox(
+                        "Παράθυρο Ημέρας",
+                        ["Ακριβώς εκείνη τη μέρα (±0d)", "±1 ημέρα", "±3 ημέρες"],
+                        key=f"eh_swin_{en}_{che}",
+                    )
+                with eh_d_col3:
+                    eh_sig_sl = st.selectbox(
+                        "Διαχείριση στο Σήμα",
+                        ["No Stop-Loss (Χωρίς SL)", "Tight 20%", "Wide 40%"],
+                        key=f"eh_ssl_{en}_{che}",
+                    )
+
+                w_days = 0 if "±0d" in eh_sig_win else (1 if "±1" in eh_sig_win else 3)
+                d_s = eh_sig_day - datetime.timedelta(days=w_days)
+                d_e = eh_sig_day + datetime.timedelta(days=w_days)
+
+                day_res = run_zero_lookahead_backtest(
+                    df_e_raw,
+                    tk_e["symbol"],
+                    tk_e["market_cap"],
+                    tk_e["price_usd"],
+                    portfolio_usd,
+                    risk_per_trade_usd,
+                    strategy_mode="Wave-1 Pullback + Order Flow Absorption",
+                    pullback_min_pct=25.0,
+                    pullback_max_pct=82.0,
+                    sl_mode=eh_sig_sl,
+                    moonbag_mode="Trailing Moonbag (-40% από Peak μετά το 5x)",
+                    min_ath_mc=20_000.0,
+                    max_vol_ratio=0.95,
+                    ignore_mev_wicks=ignore_mev,
+                    warmup_bars=4,
+                    cooldown_bars=2,
+                    start_date=d_s,
+                    end_date=d_e,
+                )
+
+                if day_res["trades"]:
+                    st.success(f"🎯 **ΕΔΩΣΕ ΣΗΜΑ ({len(day_res['trades'])} trade)** στο διάστημα {d_s} έως {d_e}!")
+                    d_tdf = pd.DataFrame(day_res["trades"]).drop(columns=["_fibs_mc"], errors="ignore")
+                    for col in ["ATH MC ($)", "Entry MC ($)", "Peak MC ($)", "Exit MC ($)", "SL MC ($)"]:
+                        if col in d_tdf.columns:
+                            d_tdf[col] = d_tdf[col].apply(lambda v: "ΧΩΡΙΣ SL" if (col == "SL MC ($)" and v == 0) else fmt_usd(v))
+                    st.dataframe(d_tdf, use_container_width=True, hide_index=True, key=f"eh_dtbl_{en}_{che}")
+                else:
+                    snap_e = day_res.get("era_snapshot", {})
+                    st.warning(f"⏳ **ΔΕΝ έδωσε σήμα** στο διάστημα {d_s} έως {d_e} — Κατάσταση: {snap_e.get('reason', 'Χωρίς σήμα')}")
+
+                if not df_e_raw.empty:
+                    plot_journey(df_e_raw, tk_e, day_res if day_res["trades"] else item_e["res"], chart_key=f"plte_{en}_{che}", highlight_date=eh_sig_day)
+    else:
+        st.info("Πάτα **💎 Σάρωση Διαμαντιών** — αν το φίλτρο ηλικίας/πωλήσεων είναι πολύ αυστηρό, το σύστημα δείχνει αυτόματα τα πιο πρόσφατα διαθέσιμα pools αντί για κενή οθόνη.")
 
 with t3:
     q3 = st.text_input("Ticker ή CA (SOL / BSC 0x / Robinhood 0x)", key="q3")
@@ -1096,6 +1228,20 @@ with t5:
                     st.dataframe(pd.DataFrame(map5[ch5]["res"]["trades"]).drop(columns=["_fibs_mc"], errors="ignore"), use_container_width=True, hide_index=True, key=f"log5_{n5}")
 
 with t6:
-    st.subheader("🔥 Liquidate.fun Spot Radar")
-    st.link_button("↗️ Άνοιγμα Liquidate.fun", "https://liquidate.fun/")
-    components.iframe("https://liquidate.fun/", height=740, scrolling=True)
+    st.subheader("🔥 Live Spot Buy & Liquidation Scanner (Majors)")
+    st.info(
+        "Η σελίδα `liquidate.fun` μπλοκάρει την προβολή μέσα σε iframe (security headers), οπότε εδώ έχεις **κανονικό Live Scanner** "
+        "που σαρώνει live Funding Rate, Perp-vs-Spot Basis και 24h Flush/Reversal για **BTC, ETH, SOL, BNB, DOGE, XRP, LINK, NEAR** + 1-click άνοιγμα του `liquidate.fun` σε νέο tab."
+    )
+    c_l1, c_l2 = st.columns([1.4, 1])
+    with c_l1:
+        if st.button("🔄 Σάρωση Live Spot Signals Τώρα", type="primary", use_container_width=True, key="b_t6_scan"):
+            st.cache_data.clear()
+    with c_l2:
+        st.link_button("↗️ Άνοιγμα Liquidate.fun Heatmap (Νέο Tab)", "https://liquidate.fun/", use_container_width=True)
+
+    df_ls = fetch_live_spot_liquidation_scanner()
+    if not df_ls.empty:
+        st.dataframe(df_ls, use_container_width=True, hide_index=True, key="tbl_t6_live")
+    else:
+        st.warning("Δεν ήταν δυνατή η φόρτωση δεδομένων από Binance Futures API.")
