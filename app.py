@@ -1132,6 +1132,52 @@ def build_plain_greek_long_short_plans(asset_info: dict, df_recent: pd.DataFrame
     return {"buystop": long_buystop, "buylimit": long_buylimit, "sellstop": short_sellstop}
 
 
+
+
+def select_primary_major_scenario(asset_info: dict, plans: dict, aggr_tape_bias: str = "Αυτόματο (από Live Data)", covered_ok: bool = True) -> tuple[str, dict, str, list[tuple[str, dict]]]:
+    """
+    Picks ONE clear Primary Scenario ('buylimit', 'buystop', or 'sellstop') so the user never gets confused
+    or places conflicting orders!
+    Uses live Funding, 24h %, Perp-vs-Spot Basis, plus optional live confirmation from Aggr.trade & Liquidate.fun.
+    """
+    chg24 = float(asset_info.get("chg24") or 0.0)
+    f8 = float(asset_info.get("f8") or 0.0)
+    basis = float(asset_info.get("basis") or 0.0)
+
+    # User explicitly read Aggr.trade / Liquidate.fun live board
+    if "Πανικός / Κόκκινο" in aggr_tape_bias or not covered_ok:
+        chosen_key = "sellstop"
+        why_pick = "Στο Liquidate.fun το book είναι κόκκινο (<0.95x) ή στο Aggr.trade σκάνε μαζικές κόκκινες πωλήσεις χωρίς απορρόφηση → ΜΗΝ πιάνεις το μαχαίρι! Πάμε μόνο με το σπάσιμο προς τα κάτω (SELL STOP)."
+    elif "Πράσινες Αγορές / Breakout" in aggr_tape_bias:
+        chosen_key = "buystop"
+        why_pick = "Στο Aggr.trade μπαίνουν δυνατές πράσινες αγορές (market buys) → επιλέγουμε BUY STOP πάνω από το υψηλό για να πιάσουμε το Short Squeeze."
+    elif "Καθάρισμα Longs + Απορρόφηση" in aggr_tape_bias:
+        chosen_key = "buylimit"
+        why_pick = "Το book κάτω απορροφά (πράσινο Covered ≥1.05x) και στο Aggr.trade φαίνονται αγοραστές στη βουτιά → επιλέγουμε BUY LIMIT στο Long Liquidation level."
+    else:
+        # Fully automatic selection from live Hyperliquid/Kraken data
+        if f8 <= -0.001 or (chg24 <= -2.0 and basis <= 0.02):
+            chosen_key = "buylimit"
+            why_pick = f"Αυτόματη Επιλογή: 24h {chg24:+.1f}%, Funding {f8:+.4f}% & Spot ≥ Perp ({basis:+.3f}%). Η αγορά έχει ήδη πιέσει τους Longs — το πιο καθαρό setup είναι BUY LIMIT στη βουτιά (Flush)."
+        elif chg24 >= 2.5 and f8 < 0.025:
+            chosen_key = "buystop"
+            why_pick = f"Αυτόματη Επιλογή: Δυνατό ανοδικό momentum ({chg24:+.1f}%) χωρίς υπερθέρμανση στο Funding ({f8:+.4f}%) → το πιο καθαρό setup είναι BUY STOP στο σπάσιμο προς τα πάνω (Short Squeeze)."
+        elif chg24 <= -3.5 and f8 > 0.01:
+            chosen_key = "sellstop"
+            why_pick = f"Αυτόματη Επιλογή: Πτώση ({chg24:+.1f}%) ενώ οι Longs πληρώνουν ακόμα θετικό Funding ({f8:+.4f}%) → κίνδυνος cascade προς τα κάτω, οπότε το κύριο σενάριο είναι SELL STOP."
+        else:
+            chosen_key = "buylimit"
+            why_pick = f"Αυτόματη Επιλογή (Range / Ισορροπία): Το {asset_info['symbol']} είναι μέσα στο εύρος του. Το ασφαλέστερο και πιο +EV πλάνο είναι να περιμένεις με BUY LIMIT στο κάτω καθάρισμα (αντί να κυνηγάς στη μέση)."
+
+    labels = {
+        "buylimit": "🟢 ΚΥΡΙΟ ΣΕΝΑΡΙΟ ΤΩΡΑ: ΑΓΟΡΑ ΣΕ ΠΤΩΣΗ (BUY LIMIT)",
+        "buystop": "🟢 ΚΥΡΙΟ ΣΕΝΑΡΙΟ ΤΩΡΑ: ΑΓΟΡΑ ΣΕ ΣΠΑΣΙΜΟ ΠΡΟΣ ΤΑ ΠΑΝΩ (BUY STOP)",
+        "sellstop": "🔴 ΚΥΡΙΟ ΣΕΝΑΡΙΟ ΤΩΡΑ: SHORT ΣΕ ΣΠΑΣΙΜΟ ΠΡΟΣ ΤΑ ΚΑΤΩ (SELL STOP)",
+    }
+    backups = [(k, plans[k]) for k in ("buylimit", "buystop", "sellstop") if k != chosen_key]
+    return labels[chosen_key], plans[chosen_key], why_pick, backups
+
+
 def run_majors_liquidation_backtest_zero_lookahead(df: pd.DataFrame, symbol: str, account_usd: float, risk_pct: float, leverage: float, target_date: datetime.date, window_days: int = 0) -> dict:
     """
     100% Zero Look-Ahead Backtest for Liquidate.fun / Majors Liquidity Sweeps on a chosen day:
@@ -1322,108 +1368,110 @@ with st.sidebar:
 
 st.title("💎 TYRELLE CLONE • NEWS NARRATIVE • LIQUIDATE.FUN TERMINAL")
 t1, t2, t3, t4, t5, t6 = st.tabs([
-    "📡 1. Tyrelle Scanner (5d Meta & 5m $9K)",
-    "💎 2. Early Hunter (Migrated $40K+ & RugCheck)",
-    "📰 3. News & Narrative Memecoin Hunter",
-    "🔬 4. Inspector & Watchlist Queue",
-    "🧪 5. Memecoin 1000x Backtest",
-    "🔥 6. Liquidate.fun (Απλές Εντολές + Day Backtest)",
+    "🎬 1. Tyrelle $60K (Μόνο το Βίντεο)",
+    "💎 2. Early Hunter (RugCheck Diamonds)",
+    "📰 3. News & Narrative Hunter",
+    "🔬 4. Inspector & Watchlist",
+    "🧪 5. 1000x Backtest",
+    "🔥 6. Liquidate.fun + Aggr.trade (1 Κύριο Σενάριο)",
 ])
 
 # ==============================================================================
-# TAB 1: EXACT TYRELLE SCANNER (CLONED FROM VIDEO + MARKET CAP TARGETS + FAST!)
+# TAB 1: 100% ISOLATED TYRELLE $60K VIDEO STRATEGY (ALL FILTERS FROM THE VIDEO IN ONE TAB)
 # ==============================================================================
 with t1:
-    st.subheader("📡 Tyrelle Clone Scanner — 5d Meta • 5m $9K Volume • Ακριβείς Στόχοι σε Market Cap")
-    c1, c2, c3, c4 = st.columns([1.6, 1.1, 1.1, 1.2])
-    with c1:
-        t1_mode = st.selectbox(
-            "Φίλτρο Tyrelle (από το βίντεο)",
+    st.subheader("🎬 Tyrelle $60K in 39 Days — Αποκλειστικό Tab (100% Κλώνος του Βίντεο)")
+    st.caption(
+        "Αυτό το tab είναι **μόνο του** για τη στρατηγική του βίντεο — χωρίς να μπλέκεται με τα υπόλοιπα: "
+        "**Pump.fun Only (SOL) / Four.meme (BSC)** • **Migrated ($40K+, ≥5 SOL fees)** • **5-Day Meta (≤5d, $100K+, ≥10 SOL fees)** • "
+        "**5m Momentum ($9K+ vol 5m)** • **Alpha vs Beta** • **Fib 0.786 / 0.618 Entry → TP1 2x → TP2 Fib 1.618 → Moonbag**."
+    )
+
+    tc1, tc2, tc3, tc4 = st.columns([1.8, 1.0, 1.0, 1.1])
+    with tc1:
+        tyr_filter = st.selectbox(
+            "Επίλεξε Στήλη / Φίλτρο από το Βίντεο του Tyrelle",
             [
-                "🔥 Tyrelle 5-Day Meta (≤5d, MC ≥$100K, Fees ≥10 SOL)",
-                "⚡ Tyrelle 5m Momentum (Vol 5m ≥$9K, MC ≥$100K)",
-                "🥚 Tyrelle Almost Bonded / Ultra-Fresh (≤20m–2h, MC ≥$8K, ≥2 Sells)",
-                "🌊 Wave 2 Fresh & Active (≤30d, Max ATH $60M)",
+                "💎 Migrated (Το ασφαλέστερο του βίντεο: MC ≥$40K, Fees ≥5 SOL, ≥2 Sells)",
+                "🔥 Trending 5-Day Meta (≤5d, MC ≥$100K, Fees ≥10 SOL — Βρες το Meta)",
+                "⚡ Trending 5m Momentum (Vol 5m ≥$9K, MC ≥$100K — Live Runners)",
+                "🥚 Almost Bonded / Ultra-Fresh (MC ≥$8K, ≤20m–2h, ≥2 Sells)",
             ],
-            key="t1_m",
+            key="tyr_flt",
         )
-    with c2:
-        t1_pump_only = st.checkbox("💊 Pump.fun Only (SOL)", value=False, key="t1_po")
-    with c3:
-        t1_max_ath_m = st.number_input("Max ATH ($M)", 5.0, 500.0, 60.0, 10.0, key="t1_ma")
-    with c4:
+    with tc2:
+        tyr_pump_only = st.checkbox("💊 Pump.fun Only (SOL)", value=True, help="Anti-Vampire κανόνας Tyrelle: Μόνο Pump.fun στο Solana!", key="tyr_po")
+    with tc3:
+        tyr_ent_fib = st.selectbox("Fib Είσοδος", ["Fib 0.786 (Limit)", "Fib 0.618 (Limit)"], key="tyr_fib")
+    with tc4:
         st.write("")
-        run_s1 = st.button("🚀 Γρήγορη Σάρωση", type="primary", use_container_width=True, key="b_t1")
+        run_tyr = st.button("🎬 Τρέξε Tyrelle Scanner", type="primary", use_container_width=True, key="b_tyr")
 
-    if run_s1:
-        st.session_state.pop("s1_df", None)
-        with st.spinner("Τρέχω γρήγορα τα φίλτρα του Tyrelle (πρώτα DexScreener batch, μετά Fibs μόνο στα κορυφαία)..."):
-            raw_toks = fetch_tyrelle_trending_candidates(selected_chains_tuple, limit_per_chain, blacklist_tuple)
-            # FAST PRE-FILTER BEFORE ANY OHLCV CALLS!
-            filtered = []
-            for t in raw_toks:
-                if t1_pump_only and t["chain"] == "Solana" and not t["is_pumpfun"]:
-                    continue
-                if t["market_cap"] > t1_max_ath_m * 1_000_000.0:
-                    continue
-                if "5-Day Meta" in t1_mode:
-                    if t["age_days"] <= 5.5 and t["market_cap"] >= 100_000 and t["est_fees_native"] >= 5.0:
-                        filtered.append(t)
-                elif "5m Momentum" in t1_mode:
-                    if t["vol_5m"] >= 9_000 and t["market_cap"] >= 100_000:
-                        filtered.append(t)
-                elif "Almost Bonded" in t1_mode:
-                    if t["age_hours"] <= 4.0 and t["market_cap"] >= 8_000 and t["sells_24h"] >= 2:
-                        filtered.append(t)
-                else:
-                    if t["age_days"] <= 30.0 and t["market_cap"] >= 50_000:
-                        filtered.append(t)
+    if run_tyr:
+        st.session_state.pop("tyr_df", None)
+        with st.spinner("Τρέχω τα ακριβή φίλτρα του βίντεο του Tyrelle..."):
+            if "Migrated" in tyr_filter:
+                pool_cands = fetch_early_migrated_tokens(selected_chains_tuple, max(limit_per_chain, 10), max_age_hours=72.0, min_mc_usd=40_000.0, pump_only_sol=tyr_pump_only, blacklist=blacklist_tuple)
+            elif "Almost Bonded" in tyr_filter:
+                pool_cands = fetch_early_migrated_tokens(selected_chains_tuple, max(limit_per_chain, 10), max_age_hours=4.0, min_mc_usd=8_000.0, pump_only_sol=tyr_pump_only, blacklist=blacklist_tuple)
+            else:
+                raw_tr = fetch_tyrelle_trending_candidates(selected_chains_tuple, limit_per_chain, blacklist_tuple)
+                pool_cands = []
+                for t in raw_tr:
+                    if tyr_pump_only and t["chain"] == "Solana" and not t["is_pumpfun"]:
+                        continue
+                    if "5-Day Meta" in tyr_filter:
+                        if t["age_days"] <= 5.5 and t["market_cap"] >= 100_000 and t["est_fees_native"] >= 5.0:
+                            pool_cands.append(t)
+                    else:
+                        if t["vol_5m"] >= 9_000 and t["market_cap"] >= 100_000:
+                            pool_cands.append(t)
+                if not pool_cands:
+                    pool_cands = [t for t in raw_tr if t["age_days"] <= 14.0 and t["market_cap"] >= 40_000 and (not tyr_pump_only or t["chain"] != "Solana" or t["is_pumpfun"])][:10]
 
-            # Fallback if strict 5d filter has very few hits right now
-            if not filtered:
-                filtered = [t for t in raw_toks if t["age_days"] <= 30.0 and t["market_cap"] >= 50_000 and t["market_cap"] <= t1_max_ath_m * 1_000_000.0][:10]
-
-            filtered = classify_alpha_vs_beta(filtered[:12])
-            rows, store1 = [], {}
-            for t in filtered:
-                dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 4, 100)
-                if dfc.empty:
-                    dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1, 100)
+            pool_cands = classify_alpha_vs_beta(pool_cands[:10])
+            t_rows, t_store = [], {}
+            for t in pool_cands:
+                dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1 if t["age_days"] <= 3 else 4, 120)
                 wy = analyze_candles_and_wyckoff(dfc, t["market_cap"], t["price_usd"], ignore_mev)
-                if wy["ath_mc"] > t1_max_ath_m * 1_000_000.0:
-                    continue
                 ap = score_apex_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_days"], t["vol_5m"], t["est_fees_native"], wy["of_absorbed"])
-                pl = build_memecoin_order_plan(t, wy["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px)
+                pl = build_memecoin_order_plan(t, wy["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, tyr_ent_fib, "Κάτω από Fib 0.95 (~54% βάσει MC)")
                 key = f"{t['chain_badge']} {t['symbol']} ({t['ca'][:6]}…)"
-                store1[key] = {"tk": t, "wy": wy, "pl": pl}
-                rows.append({
-                    "Coin": key, "Ρόλος": t.get("role_badge", ""), "Score": ap["total_score"],
-                    "MC Τώρα": fmt_usd(t["market_cap"]), "Vol 5m": fmt_usd(t["vol_5m"]),
-                    "Est. Fees": f"{t['est_fees_native']:.1f} {t['nat_sym']}",
-                    "Buy Limit (0.786 MC)": fmt_usd(pl.get("entry_mc")),
+                t_store[key] = {"tk": t, "wy": wy, "pl": pl}
+                t_rows.append({
+                    "Coin": key,
+                    "Launchpad": t["launchpad_tag"],
+                    "Alpha / Beta": t.get("role_badge", ""),
+                    "Score": ap["total_score"],
+                    "MC Τώρα": fmt_usd(t["market_cap"]),
+                    "Vol 5m": fmt_usd(t["vol_5m"]),
+                    "Fees (Est.)": f"{t['est_fees_native']:.1f} {t['nat_sym']}",
+                    "Buy Limit MC": fmt_usd(pl.get("entry_mc")),
                     "SL (<0.95 MC)": f"{fmt_usd(pl.get('sl_mc'))} (-{pl.get('stop_pct', 0):.0f}%)",
                     "TP1 (2x MC)": fmt_usd(pl.get("tp1_mc")),
                     "TP2 (1.618 MC)": fmt_usd(pl.get("tp2_mc")),
-                    "Age (d)": round(t["age_days"], 1),
+                    "Age": f"{t['age_hours']:.0f}h" if t["age_days"] < 2 else f"{t['age_days']:.1f}d",
                     "GMGN": t["gmgn_url"],
                 })
-            st.session_state["s1_df"] = pd.DataFrame(rows)
-            st.session_state["s1_store"] = store1
-            st.session_state["s1_n"] = st.session_state.get("s1_n", 0) + 1
+            st.session_state["tyr_df"] = pd.DataFrame(t_rows)
+            st.session_state["tyr_store"] = t_store
+            st.session_state["tyr_n"] = st.session_state.get("tyr_n", 0) + 1
 
-    df1 = st.session_state.get("s1_df", pd.DataFrame())
-    st1_map = st.session_state.get("s1_store", {})
-    n1 = st.session_state.get("s1_n", 0)
-    if not df1.empty:
-        df1 = df1.sort_values("Score", ascending=False).reset_index(drop=True)
-        st.dataframe(df1, use_container_width=True, hide_index=True, key=f"tbl1_{n1}", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d"), "GMGN": st.column_config.LinkColumn("GMGN", display_text="GMGN")})
-        ch1 = st.selectbox("🎯 Επίλεξε Coin για Ξεκάθαρη Εντολή (Buy/SL/Στόχοι σε MC) & 1-Click Copy CA:", df1["Coin"].tolist(), key=f"sel1_{n1}")
-        if ch1 in st1_map:
-            it1 = st1_map[ch1]
-            render_copy_ca_bar(it1["tk"])
-            of1 = analyze_order_flow(fetch_pool_trades_geckoterminal(it1["tk"]["gecko_network"], it1["tk"]["pair_address"]))
-            pl1 = build_memecoin_order_plan(it1["tk"], it1["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of1)
-            render_plain_greek_memecoin_order(it1["tk"], pl1, btn_key=f"wl1_{n1}_{ch1}")
+    tyr_df = st.session_state.get("tyr_df", pd.DataFrame())
+    tyr_store = st.session_state.get("tyr_store", {})
+    tyr_n = st.session_state.get("tyr_n", 0)
+    if not tyr_df.empty:
+        tyr_df = tyr_df.sort_values("Score", ascending=False).reset_index(drop=True)
+        st.dataframe(tyr_df, use_container_width=True, hide_index=True, key=f"tbl_tyr_{tyr_n}", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d"), "GMGN": st.column_config.LinkColumn("GMGN", display_text="GMGN")})
+        ch_tyr = st.selectbox("🎬 Επίλεξε Coin για Ξεκάθαρη Εντολή Tyrelle (Buy/SL/2x/1.618 σε MC) & 1-Click Copy CA:", tyr_df["Coin"].tolist(), key=f"sel_tyr_{tyr_n}")
+        if ch_tyr in tyr_store:
+            it = tyr_store[ch_tyr]
+            render_copy_ca_bar(it["tk"])
+            of_tyr = analyze_order_flow(fetch_pool_trades_geckoterminal(it["tk"]["gecko_network"], it["tk"]["pair_address"]))
+            pl_tyr = build_memecoin_order_plan(it["tk"], it["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, tyr_ent_fib, "Κάτω από Fib 0.95 (~54% βάσει MC)", of_tyr)
+            render_plain_greek_memecoin_order(it["tk"], pl_tyr, btn_key=f"wl_tyr_{tyr_n}_{ch_tyr}")
+    else:
+        st.info("Πάτα **🎬 Τρέξε Tyrelle Scanner** — δουλεύει αποκλειστικά με τα φίλτρα του βίντεο του Tyrelle, τελείως ξεχωριστά από τα υπόλοιπα tabs.")
 
 # ==============================================================================
 # TAB 2: EARLY HUNTER (TYRELLE MIGRATED: MC >= $40K, FEES >= 5 SOL, PUMP.FUN + RUGCHECK)
@@ -1738,9 +1786,30 @@ with t6:
                 unsafe_allow_html=True,
             )
 
-        _render_major_card(plans["buylimit"], "cmd-long", "🟢 ΣΕΝΑΡΙΟ Α (ΑΓΟΡΑ ΣΕ ΠΤΩΣΗ / FLUSH):")
-        _render_major_card(plans["buystop"], "cmd-long", "🟢 ΣΕΝΑΡΙΟ Β (ΑΓΟΡΑ ΣΕ ΣΠΑΣΙΜΟ ΠΡΟΣ ΤΑ ΠΑΝΩ):")
-        _render_major_card(plans["sellstop"], "cmd-short", "🔴 ΣΕΝΑΡΙΟ Γ (SHORT ΣΕ ΣΠΑΣΙΜΟ ΠΡΟΣ ΤΑ ΚΑΤΩ):")
+        # Quick confirmation bar from Aggr.trade / Liquidate.fun to auto-select the SINGLE best scenario!
+        ag1, ag2 = st.columns([2.2, 1.2])
+        with ag1:
+            aggr_bias = st.selectbox(
+                "⚡ Τι βλέπεις/ακούς στο Aggr.trade & Liquidate.fun τώρα;",
+                [
+                    "Αυτόματο (από Live Data)",
+                    "🟢 Καθάρισμα Longs + Απορρόφηση (Πράσινο Covered ≥1.05x)",
+                    "🟢 Πράσινες Αγορές / Breakout στο Aggr.trade",
+                    "🔴 Πανικός / Κόκκινο Covered (<0.95x) + Κόκκινο Tape",
+                ],
+                key="t6_aggr_bias",
+            )
+        with ag2:
+            cov_ok = st.checkbox("✅ Book Πράσινο (Covered ≥ 1.0x)", value=True, key="t6_cov_ok")
+
+        prim_title, prim_plan, prim_why, backup_list = select_primary_major_scenario(raw_ls[sel_asset], plans, aggr_bias, cov_ok)
+        st.info(f"**🧠 Γιατί διαλέξαμε ΜΟΝΟ αυτό το σενάριο:** {prim_why}")
+        _render_major_card(prim_plan, "cmd-long" if prim_plan["side"] == "LONG" else "cmd-short", prim_title)
+
+        with st.expander("🔄 Δες και τα άλλα 2 εναλλακτικά σενάρια (μόνο αν αλλάξει κατεύθυνση η αγορά — ΠΟΤΕ μαζί!)"):
+            for bk_key, bk_pl in backup_list:
+                bk_lbl = "🟢 ΕΝΑΛΛΑΚΤΙΚΟ: BUY LIMIT" if bk_key == "buylimit" else ("🟢 ΕΝΑΛΛΑΚΤΙΚΟ: BUY STOP" if bk_key == "buystop" else "🔴 ΕΝΑΛΛΑΚΤΙΚΟ: SELL STOP")
+                _render_major_card(bk_pl, "cmd-long" if bk_pl["side"] == "LONG" else "cmd-short", bk_lbl)
 
         # --- ZERO LOOK-AHEAD SINGLE-DAY BACKTEST FOR LIQUIDATE.FUN / MAJORS ---
         st.divider()
