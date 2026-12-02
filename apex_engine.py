@@ -1,6 +1,17 @@
 import numpy as np
 import pandas as pd
 
+__all__ = [
+    "compute_fib_levels",
+    "compute_ohlcv_orderflow_metrics",
+    "analyze_candles_and_wyckoff",
+    "classify_wave",
+    "score_early_migrated_setup",
+    "evaluate_early_diamond",
+    "score_apex_setup",
+    "build_trade_plan",
+]
+
 
 def compute_fib_levels(swing_low: float, swing_high: float) -> dict:
     if swing_high <= 0 or swing_high <= swing_low:
@@ -20,13 +31,6 @@ def compute_fib_levels(swing_low: float, swing_high: float) -> dict:
 
 
 def compute_ohlcv_orderflow_metrics(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Zero-Lookahead Bar-level Order Flow Proxy from OHLCV:
-      - buy_pressure (0..1): (close - low) / (high - low)  [measures absorption & buyer control]
-      - bar_delta: volume * (2 * buy_pressure - 1)         [signed buying vs selling volume]
-      - cvd: cumulative bar_delta
-      - lower_wick_ratio: (min(open, close) - low) / (high - low) [absorption wick!]
-    """
     d = df.copy()
     rng = (d["high"] - d["low"]).replace(0, np.nan)
     bp = ((d["close"] - d["low"]) / rng).fillna(0.5).clip(0.0, 1.0)
@@ -104,6 +108,17 @@ def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_pri
     }
 
 
+def classify_wave(ath_mc: float, age_days: float = 1.0) -> str:
+    if ath_mc >= 20_000_000:
+        return "WAVE 2/3 — META SETTER ($20M+ ATH)"
+    elif ath_mc >= 5_000_000:
+        return "WAVE 1/2 — STRONG MID-CAP ($5M-$20M ATH)"
+    elif ath_mc >= 1_000_000:
+        return "WAVE 1 — MICROCOSM ($1M-$5M ATH)"
+    else:
+        return "MIGRATED / EARLY WAVE (<$1M ATH)"
+
+
 def score_early_migrated_setup(
     ath_mc: float,
     current_mc: float,
@@ -177,6 +192,66 @@ def score_early_migrated_setup(
         verdict = "🚫 SKIP (PVP / RISK)"
 
     return {"score": score, "stage": stage, "verdict": verdict, "reasons": reasons}
+
+
+def evaluate_early_diamond(
+    eh_sc: dict,
+    safety: dict,
+    max_top10_pct: float = 35.0,
+    max_insiders_pct: float = 10.0,
+    min_early_score: int = 65,
+) -> dict:
+    reasons = list(eh_sc.get("reasons", []))
+    score = int(eh_sc.get("score", 0))
+    fail_reasons = []
+
+    if not safety or not safety.get("ok"):
+        fail_reasons.append("❌ RugCheck/GoPlus: Δεν επαληθεύτηκε το contract.")
+        return {
+            "is_diamond": False,
+            "diamond_score": max(0, score - 20),
+            "safety_badge": "⚠️ UNVERIFIED",
+            "fail_reasons": fail_reasons,
+            "reasons": reasons + fail_reasons,
+        }
+
+    if not safety.get("safe_flag_1", False):
+        fail_reasons.append(f"❌ {safety.get('safe_flag_1_lbl', 'Flag 1')}: FAIL (Κίνδυνος Mint/Honeypot!)")
+    if not safety.get("safe_flag_2", False):
+        fail_reasons.append(f"❌ {safety.get('safe_flag_2_lbl', 'Flag 2')}: FAIL (Κίνδυνος Freeze/Mintable!)")
+
+    top10 = float(safety.get("top10_pct", 100.0))
+    insiders = float(safety.get("insiders_pct", 100.0))
+    if top10 > max_top10_pct:
+        fail_reasons.append(f"❌ Top 10 Holders = {top10:.1f}% (> {max_top10_pct:.0f}% όριο)")
+    if insiders > max_insiders_pct:
+        fail_reasons.append(f"❌ Insiders/Creator = {insiders:.1f}% (> {max_insiders_pct:.0f}% όριο)")
+
+    risks = safety.get("risks") or []
+    critical_words = ("honeypot", "danger", "rug", "freeze", "mint", "unlocked", "high tax", "copycat")
+    crit_hits = [rk for rk in risks if any(w in rk.lower() for w in critical_words)]
+    if crit_hits:
+        fail_reasons.append("❌ RugCheck/GoPlus Risks: " + ", ".join(crit_hits[:3]))
+
+    if score < min_early_score:
+        fail_reasons.append(f"❌ Early Score = {score}/100 (< {min_early_score})")
+
+    is_diamond = len(fail_reasons) == 0
+    if is_diamond:
+        safety_badge = f"💎 SAFE (Top10 {top10:.0f}%)"
+        reasons.append(f"💎 RUGCHECK PASSED: Top10={top10:.1f}%, Insiders={insiders:.1f}%, LP Lock={safety.get('lp_locked_pct', 0):.0f}%.")
+        diamond_score = min(100, score + 10)
+    else:
+        safety_badge = "🚫 REJECTED"
+        diamond_score = max(0, score - 25)
+
+    return {
+        "is_diamond": is_diamond,
+        "diamond_score": diamond_score,
+        "safety_badge": safety_badge,
+        "fail_reasons": fail_reasons,
+        "reasons": reasons + fail_reasons,
+    }
 
 
 def score_apex_setup(
@@ -326,7 +401,6 @@ def build_trade_plan(
     pos_usd = min(raw_pos_usd, portfolio_usd * 0.15)
     actual_risk_usd = pos_usd * (stop_pct / 100.0)
 
-    # Tyrelle 3-Wave + Permanent 25% Moonbag Plan
     tp1_mc = max(ath, avg_entry_mc * 2.5)
     tp2_mc = max(ext1618, avg_entry_mc * 5.0)
     tp3_mc = max(ext2618, avg_entry_mc * 15.0)
@@ -357,69 +431,4 @@ def build_trade_plan(
         "rr_ratio": rr_ratio,
         "breakeven_winrate": breakeven_winrate,
         "mgmt_note": mgmt_note,
-    }
-
-
-def evaluate_early_diamond(
-    eh_sc: dict,
-    safety: dict,
-    max_top10_pct: float = 35.0,
-    max_insiders_pct: float = 10.0,
-    min_early_score: int = 65,
-) -> dict:
-    """
-    Strict Diamond Gate for Early Hunter (Migrated / Post-Bond):
-    Combines RugCheck (Solana) / GoPlus (BSC) on-chain security + Early Hunter score.
-    Returns is_diamond (bool), safety_badge, and exact rejection/pass reasons.
-    """
-    reasons = list(eh_sc.get("reasons", []))
-    score = int(eh_sc.get("score", 0))
-    fail_reasons = []
-
-    if not safety or not safety.get("ok"):
-        fail_reasons.append("❌ RugCheck/GoPlus: Δεν επαληθεύτηκε το contract.")
-        return {
-            "is_diamond": False,
-            "diamond_score": max(0, score - 20),
-            "safety_badge": "⚠️ UNVERIFIED",
-            "fail_reasons": fail_reasons,
-            "reasons": reasons + fail_reasons,
-        }
-
-    if not safety.get("safe_flag_1", False):
-        fail_reasons.append(f"❌ {safety.get('safe_flag_1_lbl', 'Flag 1')}: FAIL (Κίνδυνος Mint/Honeypot!)")
-    if not safety.get("safe_flag_2", False):
-        fail_reasons.append(f"❌ {safety.get('safe_flag_2_lbl', 'Flag 2')}: FAIL (Κίνδυνος Freeze/Mintable!)")
-
-    top10 = float(safety.get("top10_pct", 100.0))
-    insiders = float(safety.get("insiders_pct", 100.0))
-    if top10 > max_top10_pct:
-        fail_reasons.append(f"❌ Top 10 Holders = {top10:.1f}% (> {max_top10_pct:.0f}% όριο)")
-    if insiders > max_insiders_pct:
-        fail_reasons.append(f"❌ Insiders/Creator = {insiders:.1f}% (> {max_insiders_pct:.0f}% όριο)")
-
-    risks = safety.get("risks") or []
-    critical_words = ("honeypot", "danger", "rug", "freeze", "mint", "unlocked", "high tax", "copycat")
-    crit_hits = [rk for rk in risks if any(w in rk.lower() for w in critical_words)]
-    if crit_hits:
-        fail_reasons.append("❌ RugCheck/GoPlus Risks: " + ", ".join(crit_hits[:3]))
-
-    if score < min_early_score:
-        fail_reasons.append(f"❌ Early Score = {score}/100 (< {min_early_score})")
-
-    is_diamond = len(fail_reasons) == 0
-    if is_diamond:
-        safety_badge = f"💎 SAFE (Top10 {top10:.0f}%)"
-        reasons.append(f"💎 RUGCHECK PASSED: Top10={top10:.1f}%, Insiders={insiders:.1f}%, LP Lock={safety.get('lp_locked_pct', 0):.0f}%.")
-        diamond_score = min(100, score + 10)
-    else:
-        safety_badge = "🚫 REJECTED"
-        diamond_score = max(0, score - 25)
-
-    return {
-        "is_diamond": is_diamond,
-        "diamond_score": diamond_score,
-        "safety_badge": safety_badge,
-        "fail_reasons": fail_reasons,
-        "reasons": reasons + fail_reasons,
     }
