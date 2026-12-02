@@ -747,42 +747,93 @@ def compute_ohlcv_orderflow_metrics(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def analyze_candles_and_wyckoff(df: pd.DataFrame, current_mc: float, current_price: float, ignore_mev_wicks: bool = True) -> dict:
+    """
+    Computes true ATH & Swing Low Market Cap matching GMGN charts:
+    - Uses true candle highs for ATH, only filtering extreme >2.5x single-tick MEV glitches
+      (so real intraday ATHs like $441K on 15m/1h charts are NEVER cut off!).
+    """
     if df is None or df.empty or current_price <= 0 or current_mc <= 0:
-        return {"valid": False, "ath_mc": current_mc, "low_mc": current_mc * 0.2, "drawdown_pct": 0.0, "vol_compression_ratio": 1.0, "of_absorbed": False, "fibs_mc": compute_fib_levels(current_mc * 0.1, current_mc)}
+        return {
+            "valid": False, "ath_mc": current_mc, "low_mc": current_mc * 0.1,
+            "drawdown_pct": 0.0, "vol_compression_ratio": 1.0, "of_absorbed": False,
+            "fibs_mc": compute_fib_levels(current_mc * 0.05, current_mc),
+        }
     d = compute_ohlcv_orderflow_metrics(df)
     supply_est = current_mc / current_price
-    if ignore_mev_wicks:
-        bh = d[["open", "close"]].max(axis=1)
-        ath_price, low_price, ath_idx = max(float(bh.max()), current_price), float(d[["open", "close"]].min(axis=1).min()), bh.idxmax()
+
+    highs_arr = np.sort(d["high"].astype(float).values)
+    raw_max_h = float(highs_arr[-1])
+    if ignore_mev_wicks and len(highs_arr) >= 4:
+        second_h = float(highs_arr[-2])
+        # Only filter single-bar MEV glitch spikes (>2.5x above 2nd highest candle)
+        ath_price = second_h if raw_max_h > second_h * 2.5 else raw_max_h
     else:
-        ath_price, low_price, ath_idx = max(float(d["high"].max()), current_price), float(d["low"].min()), d["high"].idxmax()
-    pre = d.loc[:ath_idx]
-    swing_low = float(pre["low"].min()) if not pre.empty else low_price
-    if swing_low >= ath_price * 0.90:
-        swing_low = min(low_price, ath_price * 0.12)
+        ath_price = raw_max_h
+    ath_price = max(ath_price, current_price)
+    ath_idx = int(np.argmax(d["high"].astype(float).values))
+
+    pre = d.iloc[: ath_idx + 1]
+    swing_low = float(pre["low"].min()) if not pre.empty else float(d["low"].min())
+    if swing_low >= ath_price * 0.85:
+        swing_low = min(float(d["low"].min()), ath_price * 0.05)
+
     ath_mc, low_mc = ath_price * supply_est, swing_low * supply_est
     dd = max(0.0, ((ath_price - current_price) / ath_price) * 100.0) if ath_price > 0 else 0.0
     vols = d["volume"].astype(float).values
     peak_v = float(np.percentile(vols, 95)) if len(vols) >= 5 else float(np.max(vols))
     rec_n = max(3, min(12, len(vols) // 5))
     vr = (float(np.mean(vols[-rec_n:])) / peak_v) if peak_v > 0 else 1.0
-    of_abs = (float(d["buy_pressure"].iloc[-1]) >= 0.55 and float(d["bar_delta"].iloc[-1]) > 0) or (float(d["lower_wick_ratio"].iloc[-1]) >= 0.35 and float(d["close"].iloc[-1]) >= float(d["open"].iloc[-1]))
-    return {"valid": True, "ath_mc": ath_mc, "low_mc": low_mc, "drawdown_pct": dd, "vol_compression_ratio": vr, "of_absorbed": of_abs, "fibs_mc": compute_fib_levels(low_mc, ath_mc)}
+    of_abs = (float(d["buy_pressure"].iloc[-1]) >= 0.55 and float(d["bar_delta"].iloc[-1]) > 0) or (
+        float(d["lower_wick_ratio"].iloc[-1]) >= 0.35 and float(d["close"].iloc[-1]) >= float(d["open"].iloc[-1])
+    )
+    return {
+        "valid": True, "ath_mc": ath_mc, "low_mc": low_mc,
+        "drawdown_pct": dd, "vol_compression_ratio": vr, "of_absorbed": of_abs,
+        "fibs_mc": compute_fib_levels(low_mc, ath_mc),
+    }
 
 
-def build_memecoin_order_plan(tk: dict, fibs_mc: dict, portfolio_usd: float, risk_usd: float, native_px: dict, entry_choice: str = "Fib 0.786 (Limit)", sl_choice: str = "Κάτω από Fib 0.95 (~54% βάσει MC)", oflow: dict | None = None) -> dict:
-    cur_mc, cur_px = float(tk.get("market_cap") or 0.0), float(tk.get("price_usd") or 0.0)
+def build_memecoin_order_plan(
+    tk: dict,
+    fibs_mc: dict,
+    portfolio_usd: float,
+    risk_usd: float,
+    native_px: dict,
+    entry_choice: str = "Fib 0.786 (Limit)",
+    sl_choice: str = "Κάτω από Fib 0.95 (~54% βάσει MC)",
+    oflow: dict | None = None,
+    custom_entry_mc: float = 0.0,
+    custom_pos_native: float = 0.0,
+) -> dict:
+    """
+    Flexible Trade Execution & Profit Calculator:
+    - Supports BUY NOW (Current MC), Fib 0.618, Fib 0.786, Fib 0.886, or ANY Custom Entry MC typed by the user!
+    - Supports sizing either automatically by Risk ($) OR by typing an exact SOL/BNB amount!
+    - Computes exact Stop-Loss MC, TP1 (2x - 50%), TP2 (Fib 1.618 - 25%), TP3/Moonbag (Fib 2.618 - 25%),
+      plus exact profit in BOTH `$` and `SOL/BNB` at each target and in total!
+    """
+    cur_mc = float(tk.get("market_cap") or 0.0)
     if not fibs_mc or cur_mc <= 0:
         return {}
-    if "0.786" in entry_choice:
-        entry_mc = fibs_mc["fib_786"]
-        order_cmd = "Βάλε BUY LIMIT στο Fib 0.786" if cur_mc > entry_mc * 1.03 else "Είμαστε ήδη στη ζώνη 0.786 (ΑΓΟΡΑ / LIMIT)"
+
+    if custom_entry_mc > 0:
+        entry_mc = float(custom_entry_mc)
+        order_cmd = f"CUSTOM ENTRY @ {fmt_usd(entry_mc)} MC"
+    elif "Τρέχον" in entry_choice or "BUY ΤΩΡΑ" in entry_choice:
+        entry_mc = cur_mc
+        order_cmd = "🟢 BUY ΤΩΡΑ (Market @ Τρέχον MC)"
     elif "0.618" in entry_choice:
         entry_mc = fibs_mc["fib_618"]
-        order_cmd = "Βάλε BUY LIMIT στο Fib 0.618" if cur_mc > entry_mc * 1.03 else "Είμαστε ήδη στη ζώνη 0.618"
+        order_cmd = "🟢 BUY ΤΩΡΑ (Στη Ζώνη 0.618)" if cur_mc <= entry_mc * 1.05 else "🟡 BUY LIMIT @ Fib 0.618"
+    elif "0.886" in entry_choice:
+        entry_mc = fibs_mc["fib_886"]
+        order_cmd = "🟢 BUY ΤΩΡΑ (Στη Ζώνη 0.886)" if cur_mc <= entry_mc * 1.05 else "🟡 BUY LIMIT @ Fib 0.886"
     else:
-        entry_mc = cur_mc
-        order_cmd = "ΑΓΟΡΑ ΤΩΡΑ (Market)"
+        entry_mc = fibs_mc["fib_786"]
+        if fibs_mc["fib_886"] <= cur_mc <= fibs_mc["fib_618"] * 1.05:
+            order_cmd = "🟢 BUY ΤΩΡΑ (Μέσα στη Ζώνη 0.618–0.786!)"
+        else:
+            order_cmd = "🟡 BUY LIMIT @ Fib 0.786"
 
     no_sl = "Χωρίς SL" in sl_choice
     if no_sl:
@@ -794,21 +845,47 @@ def build_memecoin_order_plan(tk: dict, fibs_mc: dict, portfolio_usd: float, ris
         stop_pct = max(5.0, min(85.0, ((entry_mc - sl_mc) / entry_mc) * 100.0))
     elif "0.886" in sl_choice:
         sl_mc = fibs_mc["fib_886"] * 0.95
+        if sl_mc >= entry_mc * 0.92:
+            sl_mc = entry_mc * 0.55
         stop_pct = max(5.0, min(80.0, ((entry_mc - sl_mc) / entry_mc) * 100.0))
     else:
-        stop_pct = 20.0 if "20%" in sl_choice else 40.0
+        stop_pct = 20.0 if "20%" in sl_choice else (35.0 if "35%" in sl_choice else 40.0)
         sl_mc = entry_mc * (1.0 - stop_pct / 100.0)
 
-    pos_usd = min(risk_usd / (stop_pct / 100.0), portfolio_usd * 0.25)
-    actual_risk = pos_usd * (stop_pct / 100.0)
     nat_sym = tk.get("nat_sym", "SOL")
     nat_p = float(native_px.get(nat_sym, 180.0))
-    pos_native = pos_usd / nat_p if nat_p > 0 else 0.0
 
-    # Market Cap Targets: TP1 = fast 2x (50%), TP2 = Fib 1.618 (25%), Moonbag = 25% (TP3 ref 2.618)
+    if custom_pos_native > 0 and nat_p > 0:
+        pos_native = float(custom_pos_native)
+        pos_usd = pos_native * nat_p
+    else:
+        pos_usd = min(risk_usd / (stop_pct / 100.0), portfolio_usd * 0.25)
+        pos_native = pos_usd / nat_p if nat_p > 0 else 0.0
+
+    actual_risk_usd = pos_usd * (stop_pct / 100.0)
+    actual_risk_nat = actual_risk_usd / nat_p if nat_p > 0 else 0.0
+
+    # Targets in Market Cap: TP1 = 2x (50%), TP2 = Fib 1.618 (25%), TP3/Moonbag = Fib 2.618 (25%)
     tp1_mc = entry_mc * 2.0
-    tp2_mc = max(fibs_mc["ext_1618"], entry_mc * 3.5)
-    tp3_mc = max(fibs_mc["ext_2618"], entry_mc * 8.0)
+    tp2_mc = max(fibs_mc["ext_1618"], entry_mc * 3.0)
+    tp3_mc = max(fibs_mc["ext_2618"], entry_mc * 5.0)
+
+    # Exact Profit Calculations in $ and SOL/BNB for each leg!
+    # TP1 (50% sold at 2.0x -> returns 100% of initial cost = +50% net profit on that half, 0 net risk left!)
+    tp1_mult = tp1_mc / entry_mc
+    tp2_mult = tp2_mc / entry_mc
+    tp3_mult = tp3_mc / entry_mc
+
+    tp1_profit_usd = (pos_usd * 0.50) * (tp1_mult - 1.0)
+    tp2_profit_usd = (pos_usd * 0.25) * (tp2_mult - 1.0)
+    tp3_profit_usd = (pos_usd * 0.25) * (tp3_mult - 1.0)
+    total_profit_usd = tp1_profit_usd + tp2_profit_usd + tp3_profit_usd
+
+    tp1_profit_nat = tp1_profit_usd / nat_p if nat_p > 0 else 0.0
+    tp2_profit_nat = tp2_profit_usd / nat_p if nat_p > 0 else 0.0
+    tp3_profit_nat = tp3_profit_usd / nat_p if nat_p > 0 else 0.0
+    total_profit_nat = total_profit_usd / nat_p if nat_p > 0 else 0.0
+    total_roi_pct = (total_profit_usd / pos_usd * 100.0) if pos_usd > 0 else 0.0
 
     b1, s1 = int(tk.get("buys_1h") or 0), int(tk.get("sells_1h") or 0)
     b24, s24 = int(tk.get("buys_24h") or 0), int(tk.get("sells_24h") or 0)
@@ -819,17 +896,39 @@ def build_memecoin_order_plan(tk: dict, fibs_mc: dict, portfolio_usd: float, ris
     else:
         mb_status = f"🟢 ΚΡΑΤΑ MOONBAG (1h Buys/Sells: {b1}/{s1} = {br:.0f}%)" if br >= 54 else (f"🟡 TRAIL (1h: {b1}/{s1})" if br >= 46 else f"🔴 ΚΛΕΙΣΕ MOONBAG (1h: {b1}/{s1})")
 
-    w_mult = 0.50 * (tp1_mc / entry_mc) + 0.25 * (tp2_mc / entry_mc) + 0.25 * (tp3_mc / entry_mc)
-    rr = (pos_usd * (w_mult - 1.0)) / actual_risk if actual_risk > 0 else 0.0
+    rr = total_profit_usd / actual_risk_usd if actual_risk_usd > 0 else 0.0
     return {
-        "order_cmd": order_cmd, "entry_mc": entry_mc, "sl_mc": sl_mc, "no_sl": no_sl, "stop_pct": stop_pct,
-        "pos_usd": pos_usd, "pos_native": pos_native, "nat_sym": nat_sym, "actual_risk": actual_risk,
-        "tp1_mc": tp1_mc, "tp2_mc": tp2_mc, "tp3_mc": tp3_mc, "tp2_mult": tp2_mc / entry_mc,
-        "moonbag_status": mb_status, "rr": rr,
-        "why_greek": f"Στο {fmt_usd(entry_mc)} MC είναι η στήριξη Fib (εκεί αγοράζουν οι υπομονετικοί κατά Tyrelle). Κάτω από το 0.95 ({fmt_usd(sl_mc)} MC) ακυρώνεται η δομή, οπότε φεύγουμε με max ρίσκο {fmt_usd(actual_risk)}. Στο {fmt_usd(tp1_mc)} MC (2x) βγάζουμε 50% (free ride), στο {fmt_usd(tp2_mc)} MC (Fib 1.618 — το πιο +EV σημείο του Tyrelle) βγάζουμε 25%, και αφήνουμε 25% Moonbag όσο μπαίνουν αγοραστές.",
+        "order_cmd": order_cmd,
+        "entry_mc": entry_mc,
+        "sl_mc": sl_mc,
+        "no_sl": no_sl,
+        "stop_pct": stop_pct,
+        "pos_usd": pos_usd,
+        "pos_native": pos_native,
+        "nat_sym": nat_sym,
+        "nat_p": nat_p,
+        "actual_risk": actual_risk_usd,
+        "actual_risk_nat": actual_risk_nat,
+        "tp1_mc": tp1_mc,
+        "tp1_mult": tp1_mult,
+        "tp1_profit_usd": tp1_profit_usd,
+        "tp1_profit_nat": tp1_profit_nat,
+        "tp2_mc": tp2_mc,
+        "tp2_mult": tp2_mult,
+        "tp2_profit_usd": tp2_profit_usd,
+        "tp2_profit_nat": tp2_profit_nat,
+        "tp3_mc": tp3_mc,
+        "tp3_mult": tp3_mult,
+        "tp3_profit_usd": tp3_profit_usd,
+        "tp3_profit_nat": tp3_profit_nat,
+        "total_profit_usd": total_profit_usd,
+        "total_profit_nat": total_profit_nat,
+        "total_roi_pct": total_roi_pct,
+        "moonbag_status": mb_status,
+        "rr": rr,
+        "zone_low_mc": fibs_mc["fib_786"],
+        "zone_high_mc": fibs_mc["fib_618"],
     }
-
-
 
 
 def classify_tyrelle_actionability(
@@ -837,55 +936,58 @@ def classify_tyrelle_actionability(
     df_candles: pd.DataFrame,
     wy: dict,
     plan: dict,
-    max_above_limit_pct: float = 35.0,
+    max_above_limit_pct: float = 45.0,
 ) -> dict:
     """
-    Checks if a Tyrelle setup is ACTIONABLE RIGHT NOW:
-      - 🟢 ΑΓΟΡΑ ΤΩΡΑ: Current MC is right inside the Fib Buy Zone (between SL*1.05 and Entry*1.08)
-      - 🟡 ΒΑΛΕ LIMIT (ΚΟΝΤΑ): Current MC is pulling back toward Buy Limit (within +8% .. +max_above_limit_pct% above Entry)
-        AND has NOT already bounced >60% off the Fib low (cuts out setups that "already happened"!).
-      - ⛔ ΕΓΙΝΕ ΗΔΗ / ΜΑΚΡΙΑ: Already bounced/ran far away from Fib entry (> max_above_limit_pct% above Entry).
-      - ⛔ ΑΚΥΡΟ (ΚΑΤΩ ΑΠΟ SL): Already broke below SL / deep bleed (>88% drawdown).
+    Zone/Range-based Actionability (NOT rigid 'to the point'):
+      - Tyrelle's Buy Zone is the entire Fib 0.618 – 0.786/0.886 support range!
+      - If Current MC is anywhere inside [SL * 1.05 .. Fib 0.618 * 1.05]:
+          -> 🟢 BUY ΤΩΡΑ (Μέσα στη Ζώνη 0.618–0.786!)
+      - If Current MC is above Fib 0.618 * 1.05 up to +max_above_limit_pct%:
+          -> 🟡 ΒΑΛΕ LIMIT (Κοντά στη Ζώνη)
+      - If Current MC is > +max_above_limit_pct% above Fib 0.618:
+          -> ⛔ ΠΟΛΥ ΨΗΛΑ / ΕΓΙΝΕ ΗΔΗ
+      - If Current MC <= SL * 1.05 or DD > 90%:
+          -> ⛔ ΑΚΥΡΟ (Έσπασε SL)
     """
     cur_mc = float(tk.get("market_cap") or 0.0)
-    entry_mc = float(plan.get("entry_mc") or 0.0)
+    fibs = wy.get("fibs_mc") or {}
+    f618 = float(fibs.get("fib_618") or plan.get("entry_mc") or 0.0)
+    f786 = float(fibs.get("fib_786") or plan.get("entry_mc") or 0.0)
     sl_mc = float(plan.get("sl_mc") or 0.0)
     dd = float(wy.get("drawdown_pct") or 0.0)
 
-    if cur_mc <= 0 or entry_mc <= 0:
-        return {"actionable": False, "status": "⛔ Χωρίς Δεδομένα", "dist_pct": 999.0}
+    if cur_mc <= 0 or f618 <= 0:
+        return {"actionable": False, "status": "⛔ Χωρίς Δεδομένα", "dist_pct": 999.0, "is_buy_now": False}
 
-    # Broken below Stop-Loss or extreme bleed
-    if (sl_mc > 0 and cur_mc <= sl_mc * 1.03) or dd > 88.0:
-        return {"actionable": False, "status": "⛔ ΑΚΥΡΟ (Έσπασε SL / >88% DD)", "dist_pct": -99.0}
+    if (sl_mc > 0 and cur_mc <= sl_mc * 1.04) or dd > 90.0:
+        return {"actionable": False, "status": "⛔ ΑΚΥΡΟ (Έσπασε SL)", "dist_pct": -99.0, "is_buy_now": False}
 
-    # Distance of Current MC relative to Buy Limit MC:
-    # e.g., +0% means right on the line; +20% means price is 20% above limit (needs ~17% dip to fill);
-    # -10% means price is 10% below the 0.786 line (still above SL, deep value buy now!).
-    dist_pct = ((cur_mc - entry_mc) / entry_mc) * 100.0
+    # Inside the Fib 0.618 – 0.886 Buy Zone (with 5% buffer above 0.618) -> BUY NOW!
+    if cur_mc <= f618 * 1.05:
+        pos_in_zone = "0.618–0.786" if cur_mc >= f786 * 0.97 else "0.786–0.886 (Deep)"
+        return {
+            "actionable": True,
+            "status": f"🟢 BUY ΤΩΡΑ (Ζώνη {pos_in_zone})",
+            "dist_pct": 0.0,
+            "is_buy_now": True,
+        }
 
-    # Check if it ALREADY dipped to the Fib 0.786 and already bounced >45% away ("έχει γίνει ήδη")!
-    already_bounced = False
-    if df_candles is not None and len(df_candles) >= 6 and tk.get("price_usd", 0) > 0:
-        supply_est = cur_mc / float(tk["price_usd"])
-        lows_mc = df_candles["low"].astype(float).values * supply_est
-        highs_mc = df_candles["high"].astype(float).values * supply_est
-        ath_idx = int(np.argmax(highs_mc))
-        if ath_idx < len(lows_mc) - 2:
-            post_ath_low = float(np.min(lows_mc[ath_idx + 1 :]))
-            # If after ATH it already touched <= 1.05 * entry_mc AND has now already bounced > 45% above that low
-            if post_ath_low <= entry_mc * 1.05 and cur_mc >= post_ath_low * 1.45:
-                already_bounced = True
-
-    if already_bounced and dist_pct > 12.0:
-        return {"actionable": False, "status": "⛔ ΕΓΙΝΕ ΗΔΗ (Έκανε το bounce)", "dist_pct": round(dist_pct, 1)}
-
-    if dist_pct <= 8.0:
-        return {"actionable": True, "status": "🟢 ΑΓΟΡΑ ΤΩΡΑ (Στη Ζώνη!)", "dist_pct": round(dist_pct, 1)}
-    elif dist_pct <= max_above_limit_pct:
-        return {"actionable": True, "status": f"🟡 ΒΑΛΕ LIMIT (+{dist_pct:.0f}% πάνω)", "dist_pct": round(dist_pct, 1)}
-    else:
-        return {"actionable": False, "status": f"⛔ ΕΓΙΝΕ ΗΔΗ / ΠΟΛΥ ΨΗΛΑ (+{dist_pct:.0f}%)", "dist_pct": round(dist_pct, 1)}
+    # Above Fib 0.618 -> distance to the top of the Buy Zone (Fib 0.618)
+    dist_to_zone_pct = ((cur_mc - f618) / f618) * 100.0
+    if dist_to_zone_pct <= max_above_limit_pct:
+        return {
+            "actionable": True,
+            "status": f"🟡 ΒΑΛΕ LIMIT (+{dist_to_zone_pct:.0f}% πάνω από Ζώνη)",
+            "dist_pct": round(dist_to_zone_pct, 1),
+            "is_buy_now": False,
+        }
+    return {
+        "actionable": False,
+        "status": f"⛔ ΠΟΛΥ ΨΗΛΑ / ΕΓΙΝΕ ΗΔΗ (+{dist_to_zone_pct:.0f}%)",
+        "dist_pct": round(dist_to_zone_pct, 1),
+        "is_buy_now": False,
+    }
 
 
 def score_early_migrated_setup(ath_mc: float, current_mc: float, drawdown_pct: float, vol_compression_ratio: float, liquidity_usd: float, age_hours: float, buys_24h: int, sells_24h: int, vol_24h: float, est_fees_native: float = 0.0) -> dict:
@@ -1972,34 +2074,122 @@ def render_copy_ca_bar(tk: dict):
         st.link_button("📊 DexScr", tk["dexscreener_url"], use_container_width=True)
 
 
-def render_plain_greek_memecoin_order(tk: dict, plan: dict, btn_key: str):
+def render_plain_greek_memecoin_order(
+    tk: dict,
+    plan: dict,
+    btn_key: str,
+    fibs_mc: dict | None = None,
+    portfolio_usd: float = 5000.0,
+    risk_usd: float = 100.0,
+    native_px: dict | None = None,
+    oflow: dict | None = None,
+    is_buy_now: bool = False,
+):
+    """
+    Interactive Trade Execution & Live Profit Calculator:
+    - Lets the user type ANY custom Entry MC ($) or SOL amount at any time!
+    - Defaults to Current MC when `is_buy_now=True` ("BUY ΤΩΡΑ"), or Fib 0.786 when waiting for Limit.
+    - Immediately calculates SL MC, TP1 (2x), TP2 (1.618), TP3 (2.618), SOL size, and exact profit in `$` & `SOL`!
+    """
     if not plan:
         return
-    sl_str = "ΧΩΡΙΣ SL" if plan["no_sl"] else f"**{fmt_usd(plan['sl_mc'])} MC** (`-{plan['stop_pct']:.1f}%`, max ρίσκο **{fmt_usd(plan['actual_risk'])}**)"
-    st.markdown(
-        f"""
-        <div class="cmd-long">
-        <h4>🟢 ΕΤΟΙΜΗ ΕΝΤΟΛΗ ΓΙΑ <code>{tk['symbol']}</code> ({plan['order_cmd']})</h4>
-        <ul>
-          <li><b>📥 Αγορά (Buy Limit):</b> Βάλε εντολή στο <b>{fmt_usd(plan['entry_mc'])} Market Cap</b> — Ποσό: <b>{fmt_usd(plan['pos_usd'])}</b> (≈ <b>{plan['pos_native']:.2f} {plan['nat_sym']}</b>)</li>
-          <li><b>🛑 Stop-Loss (κάτω από Fib 0.95):</b> {sl_str}</li>
-          <li><b>⚡ Στόχος 1 (50% — Γρήγορο 2x):</b> <b>{fmt_usd(plan['tp1_mc'])} MC</b> (βγάζεις όλο το αρχικό κεφάλαιο!)</li>
-          <li><b>🚀 Στόχος 2 (25% — Fib 1.618):</b> <b>{fmt_usd(plan['tp2_mc'])} MC</b> ({plan['tp2_mult']:.1f}x — το πιο κερδοφόρο σημείο του Tyrelle)</li>
-          <li><b>💎 Moonbag (25% υπόλοιπο — αναφορά {fmt_usd(plan['tp3_mc'])} MC):</b> {plan['moonbag_status']}</li>
-          <li><b>🧠 Γιατί:</b> {plan['why_greek']}</li>
-        </ul>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+
+    npx = native_px or {"SOL": 180.0, "BNB": 650.0, "ETH": 3200.0}
+    nat_sym = tk.get("nat_sym", "SOL")
+    cur_mc = float(tk.get("market_cap") or 0.0)
+
+    # Interactive Controls so user can test any Entry MC & any SOL size on the spot!
+    if fibs_mc and cur_mc > 0:
+        st.markdown(f"#### 🧮 Διαδραστικός Υπολογιστής Εντολής & Κέρδους — `{tk['symbol']}` (Τρέχον MC: **{fmt_usd(cur_mc)}**)")
+        ic1, ic2, ic3, ic4 = st.columns([1.2, 1.2, 1.1, 1.1])
+        with ic1:
+            default_preset = "🟢 BUY ΤΩΡΑ (Τρέχον MC)" if is_buy_now else "🟡 Fib 0.786 (Limit)"
+            preset_options = ["🟢 BUY ΤΩΡΑ (Τρέχον MC)", "🟡 Fib 0.618 (Πάνω όριο Ζώνης)", "🟡 Fib 0.786 (Limit)", "🟠 Fib 0.886 (Deep)", "✏️ Custom Entry MC"]
+            ent_preset = st.selectbox("Επιλογή Εισόδου", preset_options, index=preset_options.index(default_preset), key=f"ep_{btn_key}")
+        with ic2:
+            if ent_preset == "🟢 BUY ΤΩΡΑ (Τρέχον MC)":
+                def_mc = cur_mc
+            elif "0.618" in ent_preset:
+                def_mc = float(fibs_mc.get("fib_618", cur_mc))
+            elif "0.886" in ent_preset:
+                def_mc = float(fibs_mc.get("fib_886", cur_mc))
+            elif "0.786" in ent_preset:
+                def_mc = float(fibs_mc.get("fib_786", cur_mc))
+            else:
+                def_mc = cur_mc
+            user_entry_mc = st.number_input("📥 Entry MC ($ — άλλαξέ το)", min_value=1_000.0, value=float(round(def_mc, 2)), step=max(500.0, round(def_mc * 0.05, -2)), key=f"emc_{btn_key}")
+        with ic3:
+            sl_opt = st.selectbox("🛑 Stop-Loss", ["Κάτω από Fib 0.95 (~54% βάσει MC)", "Κάτω από Fib 0.886", "Tight 20%", "Wide 35%", "Χωρίς SL"], key=f"slc_{btn_key}")
+        with ic4:
+            auto_sol = round(plan.get("pos_native", 1.0), 2)
+            user_sol = st.number_input(f"🪙 Ποσό ({nat_sym} — 0 = Auto Risk)", min_value=0.0, value=0.0, step=0.25, help=f"Άφησέ το 0 για αυτόματο υπολογισμό βάσει ρίσκου ({auto_sol:.2f} {nat_sym}), ή βάλε όσα {nat_sym} θες.", key=f"sol_{btn_key}")
+
+        plan = build_memecoin_order_plan(
+            tk, fibs_mc, portfolio_usd, risk_usd, npx,
+            entry_choice=ent_preset, sl_choice=sl_opt, oflow=oflow,
+            custom_entry_mc=user_entry_mc, custom_pos_native=user_sol,
+        )
+
+    # Top KPI Metrics: Entry, Stop-Loss, SOL Investment, Total Profit in $ & SOL
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("📥 Entry MC", fmt_usd(plan["entry_mc"]), f"Ζώνη: {fmt_usd(plan['zone_low_mc'])}–{fmt_usd(plan['zone_high_mc'])}")
+    m2.metric("🛑 Stop-Loss MC", "ΧΩΡΙΣ SL" if plan["no_sl"] else fmt_usd(plan["sl_mc"]), f"-{plan['stop_pct']:.1f}% (Risk: {plan['actual_risk_nat']:.2f} {nat_sym})")
+    m3.metric(f"🪙 Βάζεις ({nat_sym} / $)", f"{plan['pos_native']:.2f} {nat_sym}", fmt_usd(plan["pos_usd"]))
+    m4.metric("⚡ TP1 (2x — 50%)", fmt_usd(plan["tp1_mc"]), f"+{plan['tp1_profit_nat']:.2f} {nat_sym} (+{fmt_usd(plan['tp1_profit_usd'])})")
+    m5.metric("🏆 Σύνολο Κέρδους (TP1–3)", f"+{plan['total_profit_nat']:.2f} {nat_sym}", f"+{fmt_usd(plan['total_profit_usd'])} (+{plan['total_roi_pct']:.0f}%)")
+
+    # Detailed Targets & Profit Breakdown Table
+    df_targets = pd.DataFrame([
+        {
+            "Στόχος": "⚡ TP1 (Γρήγορο 2x — Βγάζεις αρχικό)",
+            "Πουλάς": "50%",
+            "Target MC ($)": fmt_usd(plan["tp1_mc"]),
+            "Πολλαπλασιαστής": f"{plan['tp1_mult']:.1f}x",
+            f"Κέρδος ({nat_sym})": f"+{plan['tp1_profit_nat']:.2f} {nat_sym}",
+            "Κέρδος ($)": f"+{fmt_usd(plan['tp1_profit_usd'])}",
+        },
+        {
+            "Στόχος": "🚀 TP2 (Fib 1.618 — Κύριο +EV Tyrelle)",
+            "Πουλάς": "25%",
+            "Target MC ($)": fmt_usd(plan["tp2_mc"]),
+            "Πολλαπλασιαστής": f"{plan['tp2_mult']:.1f}x",
+            f"Κέρδος ({nat_sym})": f"+{plan['tp2_profit_nat']:.2f} {nat_sym}",
+            "Κέρδος ($)": f"+{fmt_usd(plan['tp2_profit_usd'])}",
+        },
+        {
+            "Στόχος": "💎 TP3 / Moonbag (Fib 2.618 Runner)",
+            "Πουλάς": "25% (Dynamic)",
+            "Target MC ($)": fmt_usd(plan["tp3_mc"]),
+            "Πολλαπλασιαστής": f"{plan['tp3_mult']:.1f}x",
+            f"Κέρδος ({nat_sym})": f"+{plan['tp3_profit_nat']:.2f} {nat_sym}",
+            "Κέρδος ($)": f"+{fmt_usd(plan['tp3_profit_usd'])}",
+        },
+        {
+            "Στόχος": "🏆 ΣΥΝΟΛΟ (Αν πιάσει TP1 + TP2 + TP3)",
+            "Πουλάς": "100%",
+            "Target MC ($)": "-",
+            "Πολλαπλασιαστής": f"R:R 1:{plan['rr']:.1f}",
+            f"Κέρδος ({nat_sym})": f"+{plan['total_profit_nat']:.2f} {nat_sym}",
+            "Κέρδος ($)": f"+{fmt_usd(plan['total_profit_usd'])}",
+        },
+    ])
+    st.dataframe(df_targets, use_container_width=True, hide_index=True, key=f"tbl_tgt_{btn_key}")
+    st.info(f"**💎 Moonbag Live Status:** {plan['moonbag_status']}")
+
     if st.button(f"📌 Αποθήκευση `{tk['symbol']}` στη Λίστα Εντολών", key=btn_key):
         wl = st.session_state.setdefault("watchlist_orders", {})
         wl[f"{tk['chain_short']}:{tk['ca']}"] = {
-            "Chain": tk["chain_badge"], "Symbol": tk["symbol"], "Buy Limit MC": fmt_usd(plan["entry_mc"]),
-            "SL (<0.95 MC)": "ΧΩΡΙΣ SL" if plan["no_sl"] else f"{fmt_usd(plan['sl_mc'])} (-{plan['stop_pct']:.0f}%)",
-            "Size ($)": fmt_usd(plan["pos_usd"]), "TP1 (2x MC)": fmt_usd(plan["tp1_mc"]),
-            "TP2 (1.618 MC)": fmt_usd(plan["tp2_mc"]), "Moonbag": plan["moonbag_status"].split("(")[0].strip(),
-            "GMGN": tk["gmgn_url"], "CA": tk["ca"],
+            "Chain": tk["chain_badge"],
+            "Symbol": tk["symbol"],
+            "Entry MC": fmt_usd(plan["entry_mc"]),
+            "SL MC": "ΧΩΡΙΣ SL" if plan["no_sl"] else f"{fmt_usd(plan['sl_mc'])} (-{plan['stop_pct']:.0f}%)",
+            f"Size ({nat_sym})": f"{plan['pos_native']:.2f} {nat_sym} ({fmt_usd(plan['pos_usd'])})",
+            "TP1 (2x)": fmt_usd(plan["tp1_mc"]),
+            "TP2 (1.618)": fmt_usd(plan["tp2_mc"]),
+            "TP3 (2.618)": fmt_usd(plan["tp3_mc"]),
+            "Σύνολο Κέρδος": f"+{plan['total_profit_nat']:.2f} {nat_sym} (+{fmt_usd(plan['total_profit_usd'])})",
+            "GMGN": tk["gmgn_url"],
+            "CA": tk["ca"],
         }
         st.success(f"✅ Αποθηκεύτηκε το `{tk['symbol']}` στο Tab 5 (Watchlist Queue)!")
 
@@ -2107,7 +2297,7 @@ with t1:
             pool_cands = classify_alpha_vs_beta(pool_cands[:12])
             t_rows, t_store = [], {}
             for t in pool_cands:
-                dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 1 if t["age_days"] <= 3 else 4, 120)
+                dfc = fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "minute", 15, 250) if t["age_days"] <= 2.5 else fetch_ohlcv_geckoterminal(t["gecko_network"], t["pair_address"], "hour", 4, 150)
                 wy = analyze_candles_and_wyckoff(dfc, t["market_cap"], t["price_usd"], ignore_mev)
                 ap = score_apex_setup(wy["ath_mc"], t["market_cap"], wy["drawdown_pct"], wy["vol_compression_ratio"], t["liquidity_usd"], t["age_days"], t["vol_5m"], t["est_fees_native"], wy["of_absorbed"])
                 pl = build_memecoin_order_plan(t, wy["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, tyr_ent_fib, "Κάτω από Fib 0.95 (~54% βάσει MC)")
@@ -2117,7 +2307,7 @@ with t1:
                 t_rows.append({
                     "Coin": key, "Ενέργεια Τώρα": act["status"], "Alpha / Beta": t.get("role_badge", ""),
                     "Score": ap["total_score"], "MC Τώρα": fmt_usd(t["market_cap"]),
-                    "Buy Limit MC": fmt_usd(pl.get("entry_mc")),
+                    "Buy Zone (0.618–0.786)": f"{fmt_usd(pl.get('zone_low_mc'))} – {fmt_usd(pl.get('zone_high_mc'))}",
                     "SL (<0.95 MC)": f"{fmt_usd(pl.get('sl_mc'))} (-{pl.get('stop_pct', 0):.0f}%)",
                     "TP1 (2x MC)": fmt_usd(pl.get("tp1_mc")), "TP2 (1.618 MC)": fmt_usd(pl.get("tp2_mc")),
                     "Fees": f"{t['est_fees_native']:.1f} {t['nat_sym']}",
@@ -2144,8 +2334,9 @@ with t1:
                 it = tyr_store[ch_tyr]
                 render_copy_ca_bar(it["tk"])
                 of_tyr = analyze_order_flow(fetch_pool_trades_geckoterminal(it["tk"]["gecko_network"], it["tk"]["pair_address"]))
-                pl_tyr = build_memecoin_order_plan(it["tk"], it["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, tyr_ent_fib, "Κάτω από Fib 0.95 (~54% βάσει MC)", of_tyr)
-                render_plain_greek_memecoin_order(it["tk"], pl_tyr, btn_key=f"wl_tyr_{tyr_n}_{ch_tyr}")
+                is_bn = it["act"].get("is_buy_now", False)
+                pl_tyr = build_memecoin_order_plan(it["tk"], it["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "🟢 BUY ΤΩΡΑ (Τρέχον MC)" if is_bn else tyr_ent_fib, "Κάτω από Fib 0.95 (~54% βάσει MC)", of_tyr)
+                render_plain_greek_memecoin_order(it["tk"], pl_tyr, btn_key=f"wl_tyr_{tyr_n}_{ch_tyr}", fibs_mc=it["wy"]["fibs_mc"], portfolio_usd=portfolio_usd, risk_usd=risk_per_trade_usd, native_px=native_px, oflow=of_tyr, is_buy_now=is_bn)
         else:
             st.warning(f"Κανένα από τα {len(tyr_df)} coins δεν είναι στη ζώνη αγοράς/Limit τώρα. Ξετσέκαρε το κουτάκι πάνω για να τα δεις όλα.")
 
@@ -2356,8 +2547,10 @@ with t_live:
             it_ls = ls_store[ch_ls]
             render_copy_ca_bar(it_ls["tk"])
             of_ls = analyze_order_flow(fetch_pool_trades_geckoterminal(it_ls["tk"]["gecko_network"], it_ls["tk"]["pair_address"]))
-            pl_ls_live = build_memecoin_order_plan(it_ls["tk"], it_ls["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of_ls)
-            render_plain_greek_memecoin_order(it_ls["tk"], pl_ls_live, btn_key=f"wl_ls_{ls_n}_{ch_ls}")
+            act_ls = classify_tyrelle_actionability(it_ls["tk"], pd.DataFrame(), it_ls["wy"], it_ls["pl"])
+            is_bn_ls = act_ls.get("is_buy_now", False)
+            pl_ls_live = build_memecoin_order_plan(it_ls["tk"], it_ls["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "🟢 BUY ΤΩΡΑ (Τρέχον MC)" if is_bn_ls else "Fib 0.786 (Limit)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of_ls)
+            render_plain_greek_memecoin_order(it_ls["tk"], pl_ls_live, btn_key=f"wl_ls_{ls_n}_{ch_ls}", fibs_mc=it_ls["wy"]["fibs_mc"], portfolio_usd=portfolio_usd, risk_usd=risk_per_trade_usd, native_px=native_px, oflow=of_ls, is_buy_now=is_bn_ls)
     else:
         st.caption("Πάτα **🔄 Σάρωση Live Scanner** για γενική σάρωση όλων των chains (φρέσκα ≤30d ή παλιά μόνο με ενεργό Wave-2 σήμα).")
 
@@ -2423,8 +2616,10 @@ with t2:
                 ie = emap[che]
                 render_copy_ca_bar(ie["tk"])
                 of_e = analyze_order_flow(fetch_pool_trades_geckoterminal(ie["tk"]["gecko_network"], ie["tk"]["pair_address"]))
-                pl_live = build_memecoin_order_plan(ie["tk"], ie["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", eh_sl_choice, of_e)
-                render_plain_greek_memecoin_order(ie["tk"], pl_live, btn_key=f"wl2_{en}_{che}")
+                act_e = classify_tyrelle_actionability(ie["tk"], pd.DataFrame(), ie["wy"], ie["pl"])
+                is_bn_e = act_e.get("is_buy_now", False)
+                pl_live = build_memecoin_order_plan(ie["tk"], ie["wy"]["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "🟢 BUY ΤΩΡΑ (Τρέχον MC)" if is_bn_e else "Fib 0.786 (Limit)", eh_sl_choice, of_e)
+                render_plain_greek_memecoin_order(ie["tk"], pl_live, btn_key=f"wl2_{en}_{che}", fibs_mc=ie["wy"]["fibs_mc"], portfolio_usd=portfolio_usd, risk_usd=risk_per_trade_usd, native_px=native_px, oflow=of_e, is_buy_now=is_bn_e)
                 with st.expander("📋 RugCheck & Tyrelle Breakdown"):
                     for rl in ie["dia"]["reasons"]:
                         st.write(rl)
@@ -2543,7 +2738,7 @@ with t3:
                 dfn = fetch_ohlcv_geckoterminal(tk_n["gecko_network"], tk_n["pair_address"], "day", 1, 200)
             wyn = analyze_candles_and_wyckoff(dfn, tk_n["market_cap"], tk_n["price_usd"], ignore_mev)
             pln = build_memecoin_order_plan(tk_n, wyn["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px)
-            render_plain_greek_memecoin_order(tk_n, pln, btn_key=f"wl_n_{nn}_{ch_n}")
+            render_plain_greek_memecoin_order(tk_n, pln, btn_key=f"wl_n_{nn}_{ch_n}", fibs_mc=wyn["fibs_mc"], portfolio_usd=portfolio_usd, risk_usd=risk_per_trade_usd, native_px=native_px, is_buy_now=True)
 
             st.divider()
             st.markdown("### 🧪 Backtest του Narrative Coin σε Προηγούμενη Ημέρα (Zero Look-Ahead)")
@@ -2591,14 +2786,14 @@ with t4:
         i4 = st.selectbox("Αποτελέσματα Αναζήτησης:", range(len(lbls4)), format_func=lambda i: lbls4[i], key="sel_m4_idx")
         tok4 = m4[i4]
         render_copy_ca_bar(tok4)
-        df4 = fetch_ohlcv_geckoterminal(tok4["gecko_network"], tok4["pair_address"], "hour", 4, 150)
+        df4 = fetch_ohlcv_geckoterminal(tok4["gecko_network"], tok4["pair_address"], "minute", 15, 250) if tok4["age_days"] <= 2.5 else fetch_ohlcv_geckoterminal(tok4["gecko_network"], tok4["pair_address"], "hour", 4, 150)
         if df4.empty:
             df4 = fetch_ohlcv_geckoterminal(tok4["gecko_network"], tok4["pair_address"], "hour", 1, 150)
         wy4 = analyze_candles_and_wyckoff(df4, tok4["market_cap"], tok4["price_usd"], ignore_mev)
         of4 = analyze_order_flow(fetch_pool_trades_geckoterminal(tok4["gecko_network"], tok4["pair_address"]))
         saf4 = fetch_token_safety(tok4["chain"], tok4["ca"])
-        pl4 = build_memecoin_order_plan(tok4, wy4["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "Fib 0.786 (Limit)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of4)
-        render_plain_greek_memecoin_order(tok4, pl4, btn_key=f"wl4_{tok4['ca'][:6]}")
+        pl4 = build_memecoin_order_plan(tok4, wy4["fibs_mc"], portfolio_usd, risk_per_trade_usd, native_px, "🟢 BUY ΤΩΡΑ (Τρέχον MC)", "Κάτω από Fib 0.95 (~54% βάσει MC)", of4)
+        render_plain_greek_memecoin_order(tok4, pl4, btn_key=f"wl4_{tok4['ca'][:6]}", fibs_mc=wy4["fibs_mc"], portfolio_usd=portfolio_usd, risk_usd=risk_per_trade_usd, native_px=native_px, oflow=of4, is_buy_now=True)
         if saf4.get("ok"):
             s1, s2, s3, s4 = st.columns(4)
             s1.metric("Top 10 Holders", f"{saf4['top10_pct']:.1f}%", saf4["source"])
