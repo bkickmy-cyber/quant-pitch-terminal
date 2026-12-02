@@ -36,7 +36,7 @@ from backtest_engine import run_zero_lookahead_backtest, compute_backtest_metric
 from liquidate_radar import fetch_majors_spot_radar, evaluate_liquidate_fun_signal
 
 st.set_page_config(
-    page_title="TYRELLE 1000x APEX TERMINAL v8",
+    page_title="TYRELLE 1000x APEX TERMINAL v9",
     page_icon="💎",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -157,7 +157,7 @@ def plot_backtest_journey(df_hist: pd.DataFrame, tk: dict, res: dict, chart_key:
 native_px = get_native_prices_usd()
 
 with st.sidebar:
-    st.title("💎 TYRELLE 1000x v8")
+    st.title("💎 TYRELLE 1000x v9")
     st.caption(f"SOL ≈ ${native_px['SOL']:.0f} • BNB ≈ ${native_px['BNB']:.0f}")
     st.divider()
 
@@ -185,7 +185,7 @@ with st.sidebar:
     ignore_mev = st.checkbox("Φιλτράρισμα MEV Wicks (Candle Bodies)", value=True, key="sb_mev")
     limit_per_chain = st.slider("Tokens ανά Chain στο Scan", 4, 15, 8, key="sb_limit")
 
-st.title("💎 TYRELLE 1000x MULTI-CHAIN APEX TERMINAL v8")
+st.title("💎 TYRELLE 1000x MULTI-CHAIN APEX TERMINAL v9")
 st.caption("1-Click Copy CA σε ΟΛΑ τα Tabs • Early Hunter με Αυτόματο RugCheck/GoPlus (Μόνο Διαμάντια) • 1000x Backtest (2022–2026)")
 
 tab_scanner, tab_early, tab_inspector, tab_manager, tab_backtest, tab_liquidate = st.tabs(
@@ -671,17 +671,17 @@ with tab_backtest:
                 prog.progress((idx + 1) / max(1, len(tokens)))
             prog.empty()
 
-            st.session_state["v8_era_store"] = era_store
-            st.session_state["v8_era_df"] = pd.DataFrame(era_rows)
-            st.session_state["v8_all_trades"] = all_trades
-            st.session_state["v8_friction"] = total_friction
-            st.session_state["v8_era_day"] = era_day
-            st.session_state["v8_scan_nonce"] = st.session_state.get("v8_scan_nonce", 0) + 1
+            st.session_state["v9_era_store"] = era_store
+            st.session_state["v9_era_df"] = pd.DataFrame(era_rows)
+            st.session_state["v9_all_trades"] = all_trades
+            st.session_state["v9_friction"] = total_friction
+            st.session_state["v9_era_day"] = era_day
+            st.session_state["v9_scan_nonce"] = st.session_state.get("v9_scan_nonce", 0) + 1
 
-    era_df = st.session_state.get("v8_era_df", pd.DataFrame())
-    era_store = st.session_state.get("v8_era_store", {})
-    all_trades = st.session_state.get("v8_all_trades", [])
-    v8_nonce = st.session_state.get("v8_scan_nonce", 0)
+    era_df = st.session_state.get("v9_era_df", pd.DataFrame())
+    era_store = st.session_state.get("v9_era_store", {})
+    all_trades = st.session_state.get("v9_all_trades", [])
+    v9_nonce = st.session_state.get("v9_scan_nonce", 0)
 
     if not era_df.empty:
         n_existed, n_signals = int(era_df["_existed"].sum()), int(era_df["_has_sig"].sum())
@@ -692,7 +692,7 @@ with tab_backtest:
                 cur_eq += row["PnL ($)"]
                 pk_eq = max(pk_eq, cur_eq)
                 max_dd = max(max_dd, ((pk_eq - cur_eq) / pk_eq) * 100.0 if pk_eq > 0 else 0.0)
-            bm = compute_backtest_metrics(all_trades, portfolio_usd, cur_eq, max_dd, st.session_state.get("v8_friction", 0.0))
+            bm = compute_backtest_metrics(all_trades, portfolio_usd, cur_eq, max_dd, st.session_state.get("v9_friction", 0.0))
         else:
             bm = compute_backtest_metrics([], portfolio_usd, portfolio_usd, 0.0, 0.0)
 
@@ -704,7 +704,7 @@ with tab_backtest:
         b5.metric("Profit Factor", f"{bm['profit_factor']:.2f}")
         b6.metric("Max Drawdown", f"-{bm['max_dd_pct']:.1f}%")
 
-        flt = st.radio("Φίλτρο:", ["Μόνο όσα έδωσαν Σήμα 🎯", "Όλα όσα υπήρχαν τότε", "Όλα"], horizontal=True, key=f"t5_flt_{v8_nonce}")
+        flt = st.radio("Φίλτρο:", ["Μόνο όσα έδωσαν Σήμα 🎯", "Όλα όσα υπήρχαν τότε", "Όλα"], horizontal=True, key=f"t5_flt_{v9_nonce}")
         view_df = era_df.copy()
         if flt == "Μόνο όσα έδωσαν Σήμα 🎯":
             view_df = view_df[view_df["_has_sig"]]
@@ -717,29 +717,29 @@ with tab_backtest:
         if not view_df.empty:
             selected_key = None
             try:
-                ev = st.dataframe(view_df[disp_cols], use_container_width=True, hide_index=True, on_select="rerun", selection_mode="single-row", key=f"t5_df_{v8_nonce}_{flt}")
+                ev = st.dataframe(view_df[disp_cols], use_container_width=True, hide_index=True, on_select="rerun", selection_mode="single-row", key=f"t5_df_{v9_nonce}_{flt}")
                 sel_rows = ev.selection.rows if ev and hasattr(ev, "selection") else []
                 if sel_rows and sel_rows[0] < len(view_df):
                     selected_key = view_df.iloc[sel_rows[0]]["Coin"]
             except Exception:
-                st.dataframe(view_df[disp_cols], use_container_width=True, hide_index=True, key=f"t5_dffb_{v8_nonce}")
+                st.dataframe(view_df[disp_cols], use_container_width=True, hide_index=True, key=f"t5_dffb_{v9_nonce}")
 
             keys_list = view_df["Coin"].tolist()
-            chosen_key = st.selectbox("🔎 Πάτα στον πίνακα ή επίλεξε Coin:", keys_list, index=keys_list.index(selected_key) if selected_key in keys_list else 0, key=f"t5_sel_{v8_nonce}_{flt}")
+            chosen_key = st.selectbox("🔎 Πάτα στον πίνακα ή επίλεξε Coin:", keys_list, index=keys_list.index(selected_key) if selected_key in keys_list else 0, key=f"t5_sel_{v9_nonce}_{flt}")
 
             if chosen_key in era_store:
                 item = era_store[chosen_key]
                 tk_sel, df_sel, res_sel = item["tk"], item["df"], item["res"]
                 st.divider()
-                render_copy_ca_bar(tk_sel, key_prefix=f"t5_{v8_nonce}")
+                render_copy_ca_bar(tk_sel, key_prefix=f"t5_{v9_nonce}")
                 if not df_sel.empty:
-                    plot_backtest_journey(df_sel, tk_sel, res_sel, chart_key=f"plt_t5_{v8_nonce}_{chosen_key}", highlight_date=st.session_state.get("v8_era_day"))
+                    plot_backtest_journey(df_sel, tk_sel, res_sel, chart_key=f"plt_t5_{v9_nonce}_{chosen_key}", highlight_date=st.session_state.get("v9_era_day"))
                 if res_sel["trades"]:
                     tdf_c = pd.DataFrame(res_sel["trades"]).drop(columns=["_fibs_mc"], errors="ignore")
                     for col in ["ATH MC ($)", "Entry MC ($)", "Peak MC ($)", "Exit MC ($)", "SL MC ($)"]:
                         if col in tdf_c.columns:
                             tdf_c[col] = tdf_c[col].apply(lambda v: "ΧΩΡΙΣ SL" if (col == "SL MC ($)" and v == 0) else fmt_usd(v))
-                    st.dataframe(tdf_c, use_container_width=True, hide_index=True, key=f"t5_log_{v8_nonce}")
+                    st.dataframe(tdf_c, use_container_width=True, hide_index=True, key=f"t5_log_{v9_nonce}")
                 else:
                     st.info(f"ℹ️ **Γιατί δεν έδωσε σήμα:** {res_sel['era_snapshot'].get('reason', '')}")
 
